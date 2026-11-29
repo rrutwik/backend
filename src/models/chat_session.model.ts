@@ -24,7 +24,7 @@ const MessageSchema = new Schema({
     },
     role: {
         type: Number,
-        enum: Object.values(MessageRole),
+        enum: MessageRole,
         required: true
     },
     usage_metadata: {

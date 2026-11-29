@@ -32,11 +32,10 @@ export const dbConnection = async () => {
 
   // Global plugin for slow query logging (> 50ms)
   mongoose.plugin((schema: Schema) => {
-    schema.pre(/^find/, function (this: any, next) {
+    schema.pre(/^find/, function (this: any) {
       this._startTime = Date.now();
-      next();
     });
-    schema.post(/^find/, function (this: any, res: any, next: any) {
+    schema.post(/^find/, function (this: any) {
       if (this._startTime) {
         const duration = Date.now() - this._startTime;
         if (duration > 50) {
@@ -45,7 +44,6 @@ export const dbConnection = async () => {
           logger.warn(`Mongo Slow Query [${duration}ms] on ${coll}: ${JSON.stringify(query)}`);
         }
       }
-      if (typeof next === 'function') next();
     });
   });
 

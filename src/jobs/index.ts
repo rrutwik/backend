@@ -17,29 +17,30 @@ export const initBullMQ = async (io: Server, chessService: ChessService) => {
     connection: bullmqRedisConnection,
     prefix: 'backend_bullmq:'
   });
-  // The repeat key includes `every`, so the old 5s schedule would otherwise keep running next to the new one.
-  await matchmakingQueue.removeRepeatable('processMatchmaking', { every: 5000 }, 'matchmaking-cron').catch((err) => {
-    logger.warn('Could not remove the old 5s matchmaking schedule:', err);
-  });
-  await matchmakingQueue.add('processMatchmaking', {}, {
-    // 2s (was 5s): this is also the fallback that hands a lone waiter a bot inside ~10s.
-    repeat: { every: 2000 },
-    jobId: 'matchmaking-cron',
-    removeOnComplete: true,
-    removeOnFail: true,
-  });
+  await matchmakingQueue.upsertJobScheduler(
+    'matchmaking-cron',
+    { every: 2000 }, // fallback that hands a lone waiter a bot inside ~10s
+    {
+      name: 'processMatchmaking',
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
 
   // Setup Auto Abandon Queue
   const autoAbandonQueue = new Queue(AUTO_ABANDON_QUEUE_NAME, {
     connection: bullmqRedisConnection,
     prefix: 'backend_bullmq:'
   });
-  await autoAbandonQueue.add('processAutoAbandon', {}, {
-    repeat: { every: 10000 }, // checks every 10s
-    jobId: 'autoabandon-cron',
-    removeOnComplete: true,
-    removeOnFail: true,
-  });
+  await autoAbandonQueue.upsertJobScheduler(
+    'autoabandon-cron',
+    { every: 10000 }, // checks every 10s
+    {
+      name: 'processAutoAbandon',
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
 
   // Start Workers
   workers.push(initMatchmakingWorker(io, chessService));
@@ -52,12 +53,15 @@ export const initBullMQ = async (io: Server, chessService: ChessService) => {
       connection: bullmqRedisConnection,
       prefix: 'backend_bullmq:'
     });
-    await botQueue.add('processBots', {}, {
-      repeat: { every: 1000 },
-      jobId: 'bots-cron',
-      removeOnComplete: true,
-      removeOnFail: true,
-    });
+    await botQueue.upsertJobScheduler(
+      'bots-cron',
+      { every: 1000 },
+      {
+        name: 'processBots',
+        data: {},
+        opts: { removeOnComplete: true, removeOnFail: true },
+      },
+    );
     workers.push(initBotWorker(io, chessService));
     logger.info('Matchmaking bots enabled');
   }

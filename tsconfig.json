@@ -13,6 +13,7 @@
     "pretty": true,
     "sourceMap": true,
     "declaration": true,
+    "strict": false,
     "rootDir": "src",
     "outDir": "dist",
     "allowJs": true,
