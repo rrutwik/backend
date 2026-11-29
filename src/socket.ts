@@ -106,28 +106,34 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
     const guest: Guest = socket.data.guest;
     const playerId = user?._id?.toString() || guest?._id?.toString();
 
+    if (playerId) {
+      socket.join(`player:${playerId}`);
+    }
+
     logger.debug(`Socket connected: ${socket.id}`, user ? `User:${user._id}` : `Guest:${guest?._id} process PID:${process.pid}`);
 
     // ── Join a game ────────────────────────────────────────────────────────
     socket.on("join_game", async (_game: { gameId: string }) => {
       try {
         const gameId = _game.gameId;
-        // Only ids + status are needed here, not the whole game (deck, move history)
-        const game = await chessService.getGameParticipants(gameId);
+        const game = await chessService.getGameById(gameId);
         const userId = user?._id?.toString();
         const guestId = guest?._id?.toString();
+        const whiteId = game.player_white?.toString();
+        const blackId = game.player_black?.toString();
 
         const isPlayer =
-          (!!userId && (game.player_white === userId || game.player_black === userId)) ||
-          (!!guestId && (game.player_white === guestId || game.player_black === guestId));
+          (!!userId && (whiteId === userId || blackId === userId)) ||
+          (!!guestId && (whiteId === guestId || blackId === guestId));
 
-        if (!isPlayer && game.status !== "waiting_for_opponent") {
+        if (!isPlayer && game.game_state.status !== "waiting_for_opponent") {
           socket.emit("error", { message: "You are not part of this game" });
           return socket.disconnect();
         }
 
         socket.join(`game:${gameId}`);
-        socket.emit("joined_game", { gameId });
+        // Send the authoritative snapshot on join/reconnect so any broadcast missed while offline is caught up.
+        socket.emit("joined_game", { gameId, data: toClientGame(game) });
         logger.debug(`Socket ${socket.id} joined game:${gameId}`);
       } catch (err) {
         logger.error("join_game error:", err);
@@ -137,35 +143,53 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
     });
 
     // ── Update game state ──────────────────────────────────────────────────
-    socket.on("update_game_state", async (payload: { gameId: string; version: number; game_state: GameState }) => {
-      try {
-        const { gameId, version, game_state } = payload;
-        const updatedGame = await chessService.updateGameState(gameId, version, game_state, user, guest);
-        io.to(`game:${gameId}`).emit("game_updated", {
-          gameId,
-          data: toClientGame(updatedGame),
-        });
-        logger.debug(`Game state updated via socket for game:${gameId}`);
-      } catch (err) {
-        logger.error("update_game_state error:", err);
-        socket.emit("error", { message: (err as Error).message || "Failed to update game state", gameId: payload?.gameId });
-      }
-    });
+    socket.on(
+      "update_game_state",
+      async (
+        payload: { gameId: string; version: number; game_state: GameState },
+        ack?: (res: { ok: boolean; message?: string }) => void,
+      ) => {
+        try {
+          const { gameId, version, game_state } = payload;
+          const updatedGame = await chessService.updateGameState(gameId, version, game_state, user, guest);
+          io.to(`game:${gameId}`).emit("game_updated", {
+            gameId,
+            data: toClientGame(updatedGame),
+          });
+          if (typeof ack === "function") ack({ ok: true });
+          logger.debug(`Game state updated via socket for game:${gameId}`);
+        } catch (err) {
+          const message = (err as Error).message || "Failed to update game state";
+          logger.error("update_game_state error:", err);
+          socket.emit("error", { message, gameId: payload?.gameId });
+          if (typeof ack === "function") ack({ ok: false, message });
+        }
+      },
+    );
 
-    socket.on("draw_card", async (payload: { gameId: string }) => {
-      try {
-        const { gameId } = payload;
-        const updatedGame = await chessService.drawCards(gameId, user, guest);
-        io.to(`game:${gameId}`).emit("game_updated", {
-          gameId,
-          data: toClientGame(updatedGame),
-        });
-        logger.debug(`Cards drawn via socket for game:${gameId}`);
-      } catch (err) {
-        logger.error("draw_card error:", err);
-        socket.emit("error", { message: (err as Error).message || "Failed to draw cards", gameId: payload?.gameId });
-      }
-    });
+    socket.on(
+      "draw_card",
+      async (
+        payload: { gameId: string },
+        ack?: (res: { ok: boolean; message?: string }) => void,
+      ) => {
+        try {
+          const { gameId } = payload;
+          const updatedGame = await chessService.drawCards(gameId, user, guest);
+          io.to(`game:${gameId}`).emit("game_updated", {
+            gameId,
+            data: toClientGame(updatedGame),
+          });
+          if (typeof ack === "function") ack({ ok: true });
+          logger.debug(`Cards drawn via socket for game:${gameId}`);
+        } catch (err) {
+          const message = (err as Error).message || "Failed to draw cards";
+          logger.error("draw_card error:", err);
+          socket.emit("error", { message, gameId: payload?.gameId });
+          if (typeof ack === "function") ack({ ok: false, message });
+        }
+      },
+    );
 
     // The web client sends { gameId }, older callers may send the bare id; accept both.
     socket.on("leave_game", (payload: string | { gameId: string }) => {

@@ -93,7 +93,7 @@ const matchWaitersWithBots = async (io: Server, chessService: ChessService): Pro
         { hasBot: true },
       );
       const color = game.player_white?.toString() === entry.playerId ? 'white' : 'black';
-      io.to(entry.socketId).emit('matchmaking_found', { gameId: game.game_id, color });
+      io.to(`player:${entry.playerId}`).emit('matchmaking_found', { gameId: game.game_id, color });
       broadcastMatchmakingCount(io);
       logger.info(`Bot match! Game ${game.game_id}: ${entry.playerId}(${color}) vs bot ${botId}`);
     } catch (err) {
@@ -118,7 +118,7 @@ export const runMatchmaking = async (io: Server, chessService: ChessService): Pr
     const expiredPlayers = await popExpiredPlayers(queueClient, Date.now(), MATCHMAKING_TIMEOUT_MS);
     if (expiredPlayers.length > 0) {
       for (const player of expiredPlayers) {
-        io.to(player.socketId).emit('matchmaking_timeout', { message: 'No opponent found. Please try again.' });
+        io.to(`player:${player.playerId}`).emit('matchmaking_timeout', { message: 'No opponent found. Please try again.' });
         logger.info(`Matchmaking timeout for player ${player.playerId}`);
       }
       broadcastMatchmakingCount(io);
@@ -139,8 +139,8 @@ export const runMatchmaking = async (io: Server, chessService: ChessService): Pr
 
         const player1Color = game.player_white?.toString() === entry1.playerId ? 'white' : 'black';
         const player2Color = player1Color === 'white' ? 'black' : 'white';
-        io.to(entry1.socketId).emit('matchmaking_found', { gameId: game.game_id, color: player1Color });
-        io.to(entry2.socketId).emit('matchmaking_found', { gameId: game.game_id, color: player2Color });
+        io.to(`player:${entry1.playerId}`).emit('matchmaking_found', { gameId: game.game_id, color: player1Color });
+        io.to(`player:${entry2.playerId}`).emit('matchmaking_found', { gameId: game.game_id, color: player2Color });
 
         broadcastMatchmakingCount(io);
         logger.info(`Match! Game ${game.game_id}: ${entry1.playerId}(${player1Color}) vs ${entry2.playerId}(${player2Color})`);
