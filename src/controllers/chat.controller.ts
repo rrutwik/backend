@@ -73,7 +73,6 @@ export class ChatController {
       onDelta: (text) => stream.send(ChatStreamEvent.DELTA, { text }),
       onDone: (message) => stream.send(ChatStreamEvent.DONE, { message }),
       onFailed: (message, credits) => stream.send(ChatStreamEvent.ERROR, { message, credits }),
-      onTitle: (title) => stream.send(ChatStreamEvent.TITLE, { name: title }),
     });
     stream.close();
   };

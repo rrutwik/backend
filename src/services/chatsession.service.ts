@@ -18,16 +18,12 @@ import Container, { Service } from "typedi";
 
 // Longest message a user can send. creators-ai limits its input box to the same number.
 const MAX_MESSAGE_LENGTH = 4000;
-// Length of the name a new chat gets from its first message, until the model suggests one.
-const PLACEHOLDER_NAME_LENGTH = 40;
-// Longest suggested chat name that is stored.
-const MAX_NAME_LENGTH = 80;
+// Longest name a new chat takes from its first message.
+const CHAT_NAME_LENGTH = 40;
 // A reply that takes longer than this is aborted...
 const GENERATION_TIMEOUT_MS = 60_000;
 // ...and refunded, unless this much of it was already written: then it is kept and charged.
 const MIN_KEPT_REPLY_LENGTH = 500;
-// The same limit for the chat name suggestion.
-const TITLE_TIMEOUT_MS = 15_000;
 // While a reply is being written the chat is stamped this often...
 const HEARTBEAT_INTERVAL_MS = 5_000;
 // ...and with no stamp for this long, the process writing it is considered gone.
@@ -48,7 +44,16 @@ export interface ReplyListeners {
   onDelta?: (text: string) => void;
   onDone?: (reply: Message) => void;
   onFailed?: (reply: Message, credits: number) => void;
-  onTitle?: (name: string) => void;
+}
+
+// The first message, cut at a word, rather than a second model request to name the chat.
+function chatName(message: string): string {
+  // By code point, so an emoji is never cut in half.
+  const characters = Array.from(message.replace(/\s+/g, ' '));
+  if (characters.length <= CHAT_NAME_LENGTH) return characters.join('');
+  const cut = characters.slice(0, CHAT_NAME_LENGTH).join('');
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${lastSpace > 0 ? cut.slice(0, lastSpace) : cut}…`;
 }
 
 export interface StartedReply {
@@ -71,8 +76,6 @@ interface ReplyJob {
   history: Message[];
   bot: ChatBot;
   language: string;
-  /** Set for a new chat: the temporary name that a suggested one may replace. */
-  placeholderName?: string;
   handle: ReplyHandle;
 }
 
@@ -176,7 +179,6 @@ export class ChatSessionService {
           history: session.messages ?? [],
           bot,
           language: profile.language ?? 'en',
-          placeholderName: isNewChat ? session.name : undefined,
           handle,
         };
         return {
@@ -219,7 +221,7 @@ export class ChatSessionService {
       const session = await ChatSessionModel.create({
         user_id: userId,
         chatbot_id: chatbotId,
-        name: message.slice(0, PLACEHOLDER_NAME_LENGTH),
+        name: chatName(message),
         can_message: false,
         generation,
       });
@@ -228,7 +230,6 @@ export class ChatSessionService {
 
     private async generate(job: ReplyJob, listeners: ReplyListeners): Promise<void> {
       const { chatId, userId, generation, handle } = job;
-      const title = job.placeholderName ? this.nameChat(job, listeners) : Promise.resolve();
       // A shutdown aborts the reply as well, so the timeout is remembered separately.
       let timedOut = false;
       const timeout = setTimeout(() => {
@@ -286,7 +287,6 @@ export class ChatSessionService {
       } finally {
         clearTimeout(timeout);
         clearInterval(heartbeat);
-        await title;
       }
     }
 
@@ -379,19 +379,5 @@ export class ChatSessionService {
         { arrayFilters: [{ 'empty.role': MessageRole.ASSISTANT, 'empty.text': '' }] }
       );
       return true;
-    }
-
-    // Runs next to the reply so that naming a new chat never delays it.
-    private async nameChat(job: ReplyJob, listeners: ReplyListeners): Promise<void> {
-      try {
-        const suggested = await this.agent.suggestChatSessionNameFromFirstMessage(job.message, job.bot, AbortSignal.timeout(TITLE_TIMEOUT_MS));
-        const name = suggested.slice(0, MAX_NAME_LENGTH);
-        if (!name) return;
-        // Only while the chat still has its temporary name: the user may have renamed it meanwhile.
-        const result = await ChatSessionModel.updateOne({ uuid: job.chatId, name: job.placeholderName }, { $set: { name } });
-        if (result.modifiedCount) listeners.onTitle?.(name);
-      } catch (error) {
-        logger.error(`Could not name chat ${job.chatId}: ${error}`);
-      }
     }
 }

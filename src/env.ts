@@ -27,6 +27,8 @@ export const env = cleanEnv(process.env, {
   GOOGLE_CLIENT_ID: str({ default: '' }),
   GEMINI_API_KEY: str({ default: '' }),
   GEMINI_MODEL_NAME: str({ default: 'gemini-3.5-flash' }),
+  // Answers when the main model fails, usually because its free limit is used up.
+  GEMINI_FALLBACK_MODEL_NAME: str({ default: 'gemini-3.5-flash-lite' }),
   MAXIMUM_CHAT_BUFFER: num({ default: 10 }),
 
   // Card-chess matchmaking bots (fill the lobby / opponents when few real players are online)

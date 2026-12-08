@@ -1,18 +1,12 @@
 import { logger } from "@/utils/logger";
 import { HumanMessage, AIMessage, AIMessageChunk, BaseMessage, SystemMessage } from "@langchain/core/messages";
 import { MessageRole, MessageType } from "@/models/chat_session.model";
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
-import { GEMINI_API_KEY, GEMINI_MODEL_NAME } from "@/config";
-import Redis from "ioredis";
-import { sha256, } from "@langchain/core/utils/hash";
-import { ChatBot } from "@/interfaces/chatbot.interface";
+import { ChatGoogleGenerativeAI, GoogleGenerativeAIChatInput } from "@langchain/google-genai";
+import { GEMINI_API_KEY, GEMINI_FALLBACK_MODEL_NAME, GEMINI_MODEL_NAME } from "@/config";
+import { buildSystemPrompt } from "@/external/agents/prompt";
 import { Message } from "@/interfaces/message.interface";
 import { concat } from "@langchain/core/utils/stream";
-import { env } from "@/env";
-import RedisCache from "@/utils/rediscache";
 
-
-const modelName = GEMINI_MODEL_NAME;
 if (!GEMINI_API_KEY) {
   // Failed replies refund the user's credit, so a missing key would otherwise go unnoticed.
   logger.error("GEMINI_API_KEY is not set: every chat reply will fail (users get a refund and an apology message).");
@@ -34,31 +28,34 @@ const languageMapping: Record<string, string> = {
 }
 const DEFAULT_LANGUAGE = "English";
 // How many earlier messages the model is shown.
-const HISTORY_MESSAGES = 5;
+const HISTORY_MESSAGES = 20;
 // Retries only cover opening the stream. The library default (6) keeps the user waiting for minutes.
 const MODEL_MAX_RETRIES = 1;
 // Ceiling on what one reply can cost. Generous: the model's thinking counts against it too.
 const MAX_OUTPUT_TOKENS = 8192;
-// How long a response for the same chat-name request is reused.
-const NAME_CACHE_TTL_SECONDS = 400;
-const redisUrl = env.REDIS_URL;
+// Google's filters are off unless asked for. Only high-probability harm is blocked, because a stricter
+// level would also refuse people describing their pain, and scripture that speaks of war.
+const SAFETY_SETTINGS = [
+  "HARM_CATEGORY_HARASSMENT",
+  "HARM_CATEGORY_HATE_SPEECH",
+  "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+  "HARM_CATEGORY_DANGEROUS_CONTENT",
+].map((category) => ({ category, threshold: "BLOCK_ONLY_HIGH" })) as GoogleGenerativeAIChatInput["safetySettings"];
 
-const client = new Redis(redisUrl, {
-  // Bounded, so a Redis outage fails the lookup instead of holding the reply open.
-  maxRetriesPerRequest: 3,
-  enableReadyCheck: true,
-  keyPrefix: "backend_redis_client_ai_agent:",
-  db: 0
+// No temperature or other sampling settings: current Gemini models ignore them and will start refusing them.
+const createModel = (model: string) => new ChatGoogleGenerativeAI({
+  apiKey: GEMINI_API_KEY,
+  model,
+  streaming: true,
+  maxRetries: MODEL_MAX_RETRIES,
+  maxOutputTokens: MAX_OUTPUT_TOKENS,
+  safetySettings: SAFETY_SETTINGS,
+  callbacks: [{
+    handleLLMError(error, runId) {
+      logger.error(`${model} error: ${error} for runId: ${runId}`);
+    },
+  }]
 });
-
-let cacheClient: RedisCache | null = null;
-
-function getCacheClient() {
-  if (cacheClient) return cacheClient;
-  cacheClient = new RedisCache(client, { ttl: NAME_CACHE_TTL_SECONDS });
-  cacheClient.makeDefaultKeyEncoder(sha256);
-  return cacheClient;
-}
 
 export interface ReplyRequest {
   history: Message[];
@@ -75,20 +72,8 @@ export interface AgentReply {
 }
 
 export class Agent {
-  private model = new ChatGoogleGenerativeAI({
-    apiKey: GEMINI_API_KEY,
-    temperature: 0,
-    model: modelName,
-    streaming: true,
-    maxRetries: MODEL_MAX_RETRIES,
-    maxOutputTokens: MAX_OUTPUT_TOKENS,
-    cache: getCacheClient(),
-    callbacks: [{
-      handleLLMError(error, runId) {
-        logger.error(`${modelName} error: ${error} for runId: ${runId}`);
-      },
-    }]
-  });
+  // The fallback only takes over while nothing has been written yet, so a reply is never half from each.
+  private model = createModel(GEMINI_MODEL_NAME).withFallbacks([createModel(GEMINI_FALLBACK_MODEL_NAME)]);
 
   private getHistory(messages: Message[]): BaseMessage[] {
     const history: BaseMessage[] = [];
@@ -112,10 +97,9 @@ export class Agent {
   private buildPrompt({ history, message, botPrompt, userLanguage }: ReplyRequest): BaseMessage[] {
     const past = this.getHistory(history);
     // Gemini accepts exactly one system message and it must come first, so everything that is
-    // a system message (the bot prompt, the language instruction, any stored system notes) is merged into one.
+    // a system message (the guide's prompt and rules, any stored system notes) is merged into one.
     const systemText = [
-      botPrompt,
-      `You are given chat history for reference with new user message. Reply in ${languageMapping[userLanguage] ?? DEFAULT_LANGUAGE} language while keeping your tone gentle and compassionate.`,
+      buildSystemPrompt(botPrompt, languageMapping[userLanguage] ?? DEFAULT_LANGUAGE),
       ...past.filter((m) => m instanceof SystemMessage).map((m) => m.text)
     ].join("\n\n");
 
@@ -142,20 +126,5 @@ export class Agent {
       throw new Error("The model returned an empty reply");
     }
     return { text: reply.text, usageMetadata: reply.usage_metadata };
-  }
-
-  // Returns "" when no name could be suggested.
-  public async suggestChatSessionNameFromFirstMessage(message: string, bot: ChatBot, signal: AbortSignal): Promise<string> {
-    try {
-      const output = await this.model.invoke([
-        new SystemMessage("You are given a message from a user and a bot name and description and religion of the bot. Suggest a name for this chat session based on the message. Only suggest a name, do not add any additional text."),
-        new HumanMessage(`Message: ${message}\nBot Name: ${bot.name}\nBot Religion: ${bot.religion}\nBot Description: ${bot.description}`)
-      ], { signal });
-      return output.text.trim();
-    } catch (error) {
-      // The chat already carries a name taken from the message, so a failure here only keeps that one.
-      logger.error(`Could not suggest chat session name: ${error}`);
-      return "";
-    }
   }
 }

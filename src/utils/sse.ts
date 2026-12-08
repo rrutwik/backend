@@ -4,7 +4,6 @@ import { Response } from 'express';
 export enum ChatStreamEvent {
   SESSION = 'session',
   DELTA = 'delta',
-  TITLE = 'title',
   DONE = 'done',
   ERROR = 'error',
 }
