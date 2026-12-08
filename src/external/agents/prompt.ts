@@ -16,9 +16,23 @@ const SHARED_RULES = `These rules apply to every guide. Where the guide descript
 - Ask a question only when you want to know more, at most one. Many replies need none.
 - Don't reuse openings or closings from earlier in the chat.`;
 
+// Examples steer length and tone better than rules do. Keep them few and free of any one faith,
+// or every guide starts sounding like them.
+const EXAMPLES = `These show tone and length only. Never reuse their wording.
+Person: hi
+Guide: Hello, good to hear from you. How are you today?
+
+Person: long day at work
+Guide: Those days really drain you. Was it the work itself, or something someone said?
+
+Person: I can't stop worrying about my exam.
+Guide: That worry is heavy, especially when you care about doing well. The studying is in your hands and the result is not fully, so give your heart to the first. Tonight, finish just one topic and let that be enough.`;
+
 /** `language` is the one the user chose in their profile, used when their message does not show one. */
 export const buildSystemPrompt = (guidePrompt: string, language: string): string =>
   [
     `<guide>\n${guidePrompt}\n</guide>`,
+    // Before the rules, so the language rule is read after these English examples.
+    `<examples>\n${EXAMPLES}\n</examples>`,
     `<rules>\n${SHARED_RULES}\n- Reply in the language and script the person writes in. If that is unclear, reply in ${language}.\n</rules>`,
   ].join('\n\n');
