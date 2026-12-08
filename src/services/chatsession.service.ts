@@ -22,8 +22,10 @@ const MAX_MESSAGE_LENGTH = 4000;
 const PLACEHOLDER_NAME_LENGTH = 40;
 // Longest suggested chat name that is stored.
 const MAX_NAME_LENGTH = 80;
-// A reply that takes longer than this is aborted and refunded.
+// A reply that takes longer than this is aborted...
 const GENERATION_TIMEOUT_MS = 60_000;
+// ...and refunded, unless this much of it was already written: then it is kept and charged.
+const MIN_KEPT_REPLY_LENGTH = 500;
 // The same limit for the chat name suggestion.
 const TITLE_TIMEOUT_MS = 15_000;
 // While a reply is being written the chat is stamped this often...
@@ -227,7 +229,12 @@ export class ChatSessionService {
     private async generate(job: ReplyJob, listeners: ReplyListeners): Promise<void> {
       const { chatId, userId, generation, handle } = job;
       const title = job.placeholderName ? this.nameChat(job, listeners) : Promise.resolve();
-      const timeout = setTimeout(handle.abort, GENERATION_TIMEOUT_MS);
+      // A shutdown aborts the reply as well, so the timeout is remembered separately.
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        handle.abort();
+      }, GENERATION_TIMEOUT_MS);
       const heartbeat = setInterval(() => {
         ChatSessionModel.updateOne({ uuid: chatId, 'generation.id': generation.id }, { $set: { 'generation.heartbeat_at': new Date() } })
           .catch((error) => logger.error(`Heartbeat failed for chat ${chatId}: ${error}`));
@@ -248,18 +255,25 @@ export class ChatSessionService {
       }, PERSIST_INTERVAL_MS);
 
       try {
-        const reply = await this.agent.streamReply({
-          history: job.history,
-          message: job.message,
-          botPrompt: job.bot.prompt,
-          userLanguage: job.language,
-          signal: handle.signal,
-          onDelta: (delta) => {
-            text += delta;
-            persist();
-            listeners.onDelta?.(delta);
-          },
-        });
+        let reply: AgentReply;
+        try {
+          reply = await this.agent.streamReply({
+            history: job.history,
+            message: job.message,
+            botPrompt: job.bot.prompt,
+            userLanguage: job.language,
+            signal: handle.signal,
+            onDelta: (delta) => {
+              text += delta;
+              persist();
+              listeners.onDelta?.(delta);
+            },
+          });
+        } catch (error) {
+          if (!timedOut || text.length < MIN_KEPT_REPLY_LENGTH) throw error;
+          logger.warn(`Reply for chat ${chatId} timed out; keeping what was written`);
+          reply = { text };
+        }
         persist.cancel();
         await saving;
         listeners.onDone?.(await this.complete(job, reply));

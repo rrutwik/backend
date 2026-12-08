@@ -31,5 +31,8 @@ const SessionSchema: Schema = new Schema({
     },
 }, { timestamps: true });
 
+// MongoDB removes a session once its refresh token has expired.
+SessionSchema.index({ refreshExpiresAt: 1 }, { expireAfterSeconds: 0 });
+
 export const SessionModel = model<Session & Document>('session', SessionSchema);
 SessionModel.syncIndexes({ background: true });;

@@ -39,7 +39,8 @@ services:
     image: mongo:7.0
     restart: "unless-stopped"
     ports:
-      - "27017:27017"
+      # This machine only: Docker's published ports bypass the host firewall.
+      - "127.0.0.1:27017:27017"
     environment:
       MONGO_INITDB_ROOT_USERNAME: app_user  # Use the standard MongoDB environment variables for initialization
       MONGO_INITDB_ROOT_PASSWORD: 212301031cdsf2

@@ -5,11 +5,12 @@ import { ValidationMiddleware } from '@/middlewares/validation.middleware';
 import { CreateChatBotDto, UpdateChatBotDto } from '@/dtos/chatbot.dto'; // Define these DTOs as needed.
 import { AuthMiddleware } from '@/middlewares/auth.middleware';
 import { RequestWithUser } from '@/interfaces/auth.interface';
+import { isAdmin } from '@/utils/admin';
 
 const AdminMiddleware = (req: RequestWithUser, res: Response, next: NextFunction) => {
-  const user = req.user;
-  if (!user || user.email !== "rutwik2808@gmail.com") {
-    return res.status(401).json({ message: "Unauthorized" });
+  // 403, not 401: the apps sign the user out on a 401.
+  if (!isAdmin(req.user?.email)) {
+    return res.status(403).json({ message: "Forbidden" });
   }
   next();
 }

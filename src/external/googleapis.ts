@@ -44,9 +44,15 @@ export async function getGoogleUserInfo(body: GoogleLoginBody): Promise<Auth.Tok
   try {
     return await verifyGoogleIdToken(oauth2Client, body.credential);
   } catch (error) {
-    logger.error(`Failed to verify Google credential: ${error.message}`);
-    throw error;
+    throw rejected('Failed to verify Google credential', error);
   }
+}
+
+// Google's messages can end with the whole token ("...: <token>"), so only their first part is logged.
+function rejected(what: string, error: Error): HttpException {
+  if (error instanceof HttpException) return error;
+  logger.error(`${what}: ${error.message.split(':')[0]}`);
+  return new HttpException(401, 'Google sign-in failed');
 }
 
 export async function getGoogleUserInfoFromCode(code: string, redirectUri: string): Promise<Auth.TokenPayload> {
@@ -60,7 +66,6 @@ export async function getGoogleUserInfoFromCode(code: string, redirectUri: strin
     return await verifyGoogleIdToken(client, response.tokens.id_token);
   } catch (error) {
     // Only the message: the full error object can carry the code and client secret of the token request.
-    logger.error(`Failed to exchange Google code: ${error.message}`);
-    throw error;
+    throw rejected('Failed to exchange Google code', error);
   }
 }

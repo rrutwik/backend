@@ -1,7 +1,5 @@
-import { model, Schema, Document, Model } from 'mongoose';
+import { model, Schema, Document } from 'mongoose';
 import { PasswordResetObject, User } from '@interfaces/users.interface';
-import { getHashedPassoword } from '@/utils/encrypt';
-import { logger } from '@/utils/logger';
 
 interface PasswordResetObjectDocument extends PasswordResetObject, Document { }
 

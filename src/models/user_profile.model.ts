@@ -1,7 +1,5 @@
-import { model, Schema, Document, Model } from 'mongoose';
-import { PasswordResetObject, User, UserProfile } from '@interfaces/users.interface';
-import { getHashedPassoword } from '@/utils/encrypt';
-import { logger } from '@/utils/logger';
+import { model, Schema, Document } from 'mongoose';
+import { UserProfile } from '@interfaces/users.interface';
 
 const UserProfileSchema: Schema = new Schema({
   user_id: {

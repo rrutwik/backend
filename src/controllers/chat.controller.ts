@@ -10,6 +10,11 @@ import { logger } from '@/utils/logger';
 import { ChatSessionModel } from '@/models/chat_session.model';
 import { INSUFFICIENT_CREDITS_CODE, InsufficientCreditsException } from '@/exceptions/InsufficientCreditsException';
 import { ChatStreamEvent, openEventStream } from '@/utils/sse';
+import { boundedInt } from '@/utils/query';
+
+const DEFAULT_CHATS_LIMIT = 10;
+const MAX_CHATS_LIMIT = 100;
+const MAX_CHATS_OFFSET = 100_000;
 
 export class ChatController {
   public authService = Container.get(AuthService);
@@ -76,7 +81,7 @@ export class ChatController {
   public getMessagesOfSession = async (req: RequestWithUser, res: Response, next: NextFunction) => {
     try {
       const user: User = req.user;
-      const sessionId = req.params.sessionId;
+      const sessionId = String(req.params.sessionId);
       const chatSession = await this.chatSessionService.getSessionByUUID(sessionId, user._id);
       if (!chatSession) {
         logger.error(`error: chat session not found`);
@@ -96,8 +101,8 @@ export class ChatController {
       if (!user) {
         throw new Error('User not found');
       }
-      const limit = Number(req.query.limit) || 10;
-      const offset = Number(req.query.offset) || 0;
+      const limit = boundedInt(req.query.limit, DEFAULT_CHATS_LIMIT, 1, MAX_CHATS_LIMIT);
+      const offset = boundedInt(req.query.offset, 0, 0, MAX_CHATS_OFFSET);
 
       // The app asks for this list when it opens, which makes it the place to return stuck credits.
       await this.chatSessionService.recoverUserReplies(user._id.toString());

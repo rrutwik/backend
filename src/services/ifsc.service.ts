@@ -1,8 +1,9 @@
 import { Service } from 'typedi';
-import { FilterQuery } from 'mongoose';
-import { IFSCCode } from '@/interfaces/ifsc_code.interface';
 import { IFSCCodeModel } from '@/models/data/ifsc_code.model';
 import { cache } from '@/cache';
+
+// The facet filters: case-insensitive matches on a field.
+type FacetFilter = Record<string, RegExp>;
 
 export interface IFSCSearchParams {
   q?: string;
@@ -110,29 +111,29 @@ export class IFSCService {
     return parts.join(' ');
   }
 
-  private getDistinctBanksForCacheKey(filter: FilterQuery<IFSCCode>) {
+  private getDistinctBanksForCacheKey(filter: FacetFilter) {
     const cacheKey = `distinctBanks_${JSON.stringify(filter)}`;
     return cacheKey;
   }
 
   public async distinctBanks(city?: string) {
-    const filter: FilterQuery<IFSCCode> = {};
+    const filter: FacetFilter = {};
     if (city) filter.city = new RegExp(this.escapeRegex(city), 'i');
     const cacheKey = this.getDistinctBanksForCacheKey(filter);
-    let cached = await cache.get(cacheKey);
+    const cached = await cache.get(cacheKey);
     if (cached) return cached;
     const result = await IFSCCodeModel.distinct('bank', filter);
     await cache.set(cacheKey, result, 60 * 60 * 24 * 7);
     return result;
   }
 
-  private getDistinctCitiesForCacheKey(filter: FilterQuery<IFSCCode>) {
+  private getDistinctCitiesForCacheKey(filter: FacetFilter) {
     const cacheKey = `distinctCities_${JSON.stringify(filter)}`;
     return cacheKey;
   }
 
   public async distinctCities(bank?: string) {
-    const filter: FilterQuery<IFSCCode> = {};
+    const filter: FacetFilter = {};
     if (bank) filter.bank = new RegExp(this.escapeRegex(bank), 'i');
     const cacheKey = this.getDistinctCitiesForCacheKey(filter);
     const cached = await cache.get(cacheKey);
@@ -143,7 +144,7 @@ export class IFSCService {
   }
 
   public async distinctBranches(bank?: string, city?: string) {
-    const filter: FilterQuery<IFSCCode> = {};
+    const filter: FacetFilter = {};
     if (bank) filter.bank = new RegExp(this.escapeRegex(bank), 'i');
     if (city) filter.city = new RegExp(this.escapeRegex(city), 'i');
     const cacheKey = this.getDistinctBranchesForCacheKey(filter);
@@ -154,7 +155,7 @@ export class IFSCService {
     return result;
   }
 
-  private getDistinctBranchesForCacheKey(filter: FilterQuery<IFSCCode>) {
+  private getDistinctBranchesForCacheKey(filter: FacetFilter) {
     const cacheKey = `distinctBranches_${JSON.stringify(filter)}`;
     return cacheKey;
   }

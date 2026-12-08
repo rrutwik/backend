@@ -4,13 +4,17 @@
   "description": "API Server",
   "author": "TechKarmic Ventures",
   "license": "ISC",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "start": "npm run build && cross-env NODE_ENV=production node dist/server.js",
     "dev": "cross-env NODE_ENV=development nodemon",
     "build": "swc src -d dist --source-maps --copy-files --strip-leading-paths",
     "build:tsc": "tsc && tsc-alias",
-    "test": "jest --forceExit --detectOpenHandles",
-    "lint": "eslint --ignore-path .gitignore --ext .ts src/",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "cross-env ADMIN_API_KEY=x ts-node --transpile-only -r tsconfig-paths/register scripts/chessMove.test.ts && cross-env ADMIN_API_KEY=x ts-node --transpile-only -r tsconfig-paths/register scripts/chessBot.test.ts",
+    "lint": "eslint src scripts",
     "lint:fix": "npm run lint -- --fix",
     "deploy": "npm run build && pm2 start ecosystem.config.js",
     "stop": "pm2 stop backend",

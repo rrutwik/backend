@@ -3,10 +3,14 @@ import { User, UserProfile } from '@interfaces/users.interface';
 import { UserModel } from '@/models/user.model';
 import { UserProfileModel } from '@/models/user_profile.model';
 import { AuthService } from './auth.service';
-import { randomUUID } from 'crypto';
 import { Auth } from 'googleapis';
 import axios from 'axios';
 import { cache } from '@/cache';
+import { logger } from '@/utils/logger';
+
+// Short: credits for a UPI payment are added by hand, straight in the database, and should show soon.
+const PROFILE_CACHE_TTL_MS = 60 * 1000;
+const AVATAR_TIMEOUT_MS = 5000;
 
 @Service()
 export class UserService {
@@ -26,17 +30,18 @@ export class UserService {
     return user;
   }
 
-  public async createUserFromPhone(phone: string): Promise<User> {
-    const user = await this.authService.signupwithphone(phone);
-    return user;
-  }
-
+  // Returns null rather than failing: a missing picture must not stop the user from signing in.
   public async fetchAvatarFromURL(url: string): Promise<Buffer> {
     if (!url) {
       return null;
     }
-    const response = await axios.get(url, { responseType: 'arraybuffer' });
-    return Buffer.from(response.data);
+    try {
+      const response = await axios.get(url, { responseType: 'arraybuffer', timeout: AVATAR_TIMEOUT_MS });
+      return Buffer.from(response.data);
+    } catch (error) {
+      logger.warn(`Could not fetch an avatar: ${error.message}`);
+      return null;
+    }
   }
   
   public async getUserFromID(_id: string): Promise<User> {
@@ -68,8 +73,8 @@ export class UserService {
 
     const userProfile = await UserProfileModel.findOne({ user_id: userId });
     if (userProfile) {
-      await cache.setShared(cacheKey, userProfile.toJSON(), 30 * 60 * 1000); // 30 minutes cache
+      await cache.setShared(cacheKey, userProfile.toJSON(), PROFILE_CACHE_TTL_MS);
     }
-    return userProfile.toJSON();
+    return userProfile?.toJSON();
   }
 }

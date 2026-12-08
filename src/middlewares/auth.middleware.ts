@@ -1,5 +1,5 @@
 import { NextFunction, Response } from 'express';
-import { verify, TokenExpiredError } from 'jsonwebtoken';
+import { verify, TokenExpiredError, JsonWebTokenError } from 'jsonwebtoken';
 import { SECRET_KEY } from '@config';
 import { HttpException } from '@exceptions/HttpException';
 import { DataStoredInToken, RequestWithGuest, RequestWithUser } from '@interfaces/auth.interface';
@@ -7,17 +7,13 @@ import { logger } from '@/utils/logger';
 import { UserService } from '@/services/users.service';
 import { SessionDBService } from '@/dbservice/session';
 import { GuestModel } from '@/models/guest.model';
-import { cache } from '@/cache';
 import { HttpStatusCode } from 'axios';
 
-const getAuthorization = (req: RequestWithUser) => {
-  const cookie = req.cookies?.['Authorization'];
-  if (cookie) return cookie;
-
-  const header = req.headers?.['Authorization'] as string || req.headers?.['authorization'] as string;
-  if (header) return header.split('Bearer ')[1];
-
-  return null;
+const getAuthorization = (req: RequestWithUser): string | null => {
+  const header = req.headers?.['authorization'];
+  const token = req.cookies?.['Authorization'] || header?.split('Bearer ')[1];
+  // A cookie written as "j:{...}" arrives as an object, which would reach the database as a query.
+  return typeof token === 'string' ? token : null;
 }
 
 export const AuthMiddleware = async (req: RequestWithUser, res: Response, next: NextFunction) => {
@@ -54,14 +50,15 @@ export const AuthMiddleware = async (req: RequestWithUser, res: Response, next: 
       return next(new HttpException(401, 'Wrong authentication token'));
     }
   } catch (error: any) {
-    logger.info(`Error in auth middleware: ${error}`);
-    logger.error(error);
     if (error instanceof TokenExpiredError) {
       return next(new HttpException(401, 'Token expired'));
-    } else {
-      logger.error(`Other token verification error: ${error}`);
     }
-    return next(new HttpException(401, 'Wrong authentication token'));
+    if (error instanceof JsonWebTokenError) {
+      return next(new HttpException(401, 'Wrong authentication token'));
+    }
+    // The database or Redis failed. Not a 401: the apps sign the user out on one.
+    logger.error(`Auth lookup failed: ${error}`);
+    return next(new HttpException(503, 'Service temporarily unavailable'));
   }
 };
 
@@ -74,7 +71,7 @@ export const GuestMiddleware = async (req: RequestWithGuest, res: Response, next
         req.guest = guest; // No user associated with guest session
         return next();
       } else {
-        logger.error(`Guest session not found for token: ${token}`);
+        logger.error('Guest session not found for the presented token');
         return next(new HttpException(HttpStatusCode.BadRequest, 'Unexpected error occurred'));
       }
     }

@@ -14,13 +14,16 @@ import { HttpException } from '@exceptions/HttpException';
 export const ValidationMiddleware = (type: any, skipMissingProperties = false, whitelist = false, forbidNonWhitelisted = false) => {
   return (req: Request, res: Response, next: NextFunction) => {
     const dto = plainToInstance(type, req.body);
-    validateOrReject(dto, { skipMissingProperties, whitelist, forbidNonWhitelisted })
+    validateOrReject(dto as object, { skipMissingProperties, whitelist, forbidNonWhitelisted })
       .then(() => {
         req.body = dto;
         next();
       })
-      .catch((errors: ValidationError[]) => {
-        const message = errors.map((error: ValidationError) => Object.values(error.constraints)).join(', ');
+      .catch((errors: ValidationError[] | Error) => {
+        // Something other than a list of errors must still get an answer, or the request hangs.
+        const message = Array.isArray(errors)
+          ? errors.map((error) => Object.values(error.constraints ?? {})).join(', ')
+          : 'Invalid request body';
         next(new HttpException(400, message));
       });
   };

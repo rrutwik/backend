@@ -75,7 +75,7 @@ export class ChessController {
     try {
       const user: any = req.user;
       const guest: Guest = req.guest;
-      const { gameId } = req.params;
+      const gameId = String(req.params.gameId);
 
       if (!user && !guest) {
         return res.status(401).json({ message: 'User not authenticated' });
@@ -105,7 +105,7 @@ export class ChessController {
     try {
       const user: any = req.user;
       const guest: Guest = req.guest;
-      const { gameId } = req.params;
+      const gameId = String(req.params.gameId);
 
       if (!user && !guest) {
         return res.status(401).json({ message: 'User not authenticated' });
@@ -160,7 +160,7 @@ export class ChessController {
       const user: any = req.user;
       const guest: Guest = req.guest;
 
-      const { gameId } = req.params;
+      const gameId = String(req.params.gameId);
       const { game_state: gameState, version } = req.body as { game_state: GameState; version: number };
 
       if (!user && !guest) {
@@ -195,7 +195,7 @@ export class ChessController {
   public endGame = async (req: RequestWithUser, res: Response, next: NextFunction) => {
     try {
       const user: any = req.user;
-      const { gameId } = req.params;
+      const gameId = String(req.params.gameId);
       const { winner } = req.body;
 
       if (!user) {
@@ -227,7 +227,7 @@ export class ChessController {
   public abandonGame = async (req: RequestWithUser, res: Response, next: NextFunction) => {
     try {
       const user: any = req.user;
-      const { gameId } = req.params;
+      const gameId = String(req.params.gameId);
 
       if (!user) {
         return res.status(401).json({ message: 'User not authenticated' });

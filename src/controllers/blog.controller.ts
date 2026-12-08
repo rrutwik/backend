@@ -1,13 +1,19 @@
 import { NextFunction, Request, Response } from "express";
 import { BlogModel } from "@models/blog.model";
 import { logger } from "@utils/logger";
+import { boundedInt, queryString } from "@utils/query";
+
+const DEFAULT_LIMIT = 6;
+// techkarmic.com's sitemap asks for this many.
+const MAX_LIMIT = 1000;
+const MAX_PAGE = 10_000;
 
 class BlogController {
   public getBlogs = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = parseInt(req.query.limit as string) || 6;
-      const search = (req.query.search as string) || "";
+      const page = boundedInt(req.query.page, 1, 1, MAX_PAGE);
+      const limit = boundedInt(req.query.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
+      const search = queryString(req.query.search) || "";
       
       const query: any = {};
       

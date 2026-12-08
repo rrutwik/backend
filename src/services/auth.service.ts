@@ -1,9 +1,9 @@
 import Container, { Service } from 'typedi';
-import { compare, hash } from 'bcrypt';
 
+import { DeletedAccountModel, hashEmail } from '@/models/deleted_account.model';
 import { HttpException } from '@exceptions/HttpException';
 import { Session } from '@/interfaces/session.interface';
-import { User, UserProfile } from '@interfaces/users.interface';
+import { User } from '@interfaces/users.interface';
 import { UserModel } from '@/models/user.model';
 import { SessionService } from './session.service';
 import { UserProfileModel } from '@/models/user_profile.model';
@@ -16,15 +16,9 @@ export class AuthService {
     const findUser: User = await UserModel.findOne({ email });
     if (findUser) throw new HttpException(409, `This email ${email} already exists`);
     const createUserData: User = await UserModel.create({ email });
-    await UserProfileModel.create({ user_id: createUserData._id });
-    return createUserData;
-  }
-
-  public async signupwithphone(phone: string): Promise<User> {
-    const findUser: User = await UserModel.findOne({ phone });
-    if (findUser) throw new HttpException(409, `This phone ${phone} already exists`);
-    const createUserData: User = await UserModel.create({ phone });
-    await UserProfileModel.create({ user_id: createUserData._id });
+    // No second round of free credits for someone who deleted their account and came back.
+    const returning = await DeletedAccountModel.exists({ email_hash: hashEmail(email) });
+    await UserProfileModel.create({ user_id: createUserData._id, ...(returning && { credits: 0 }) });
     return createUserData;
   }
 

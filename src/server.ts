@@ -77,15 +77,18 @@ async function closeServer() {
       logger.info('Closing Socket.IO');
       await ioInstance.close();
     }
-    logger.info('Closing HTTP server');
-    await new Promise<void>((resolve) => {
-      app.server.close((err) => {
-        if (err) {
-          logger.error(`Error during HTTP server close: ${err}`);
-        }
-        resolve();
+    // Closing Socket.IO already closes the HTTP server it is attached to.
+    if (app.server.listening) {
+      logger.info('Closing HTTP server');
+      await new Promise<void>((resolve) => {
+        app.server.close((err) => {
+          if (err) {
+            logger.error(`Error during HTTP server close: ${err}`);
+          }
+          resolve();
+        });
       });
-    });
+    }
     logger.info('HTTP server closed');
 
     await repliesDrained;
@@ -114,6 +117,8 @@ initSocket(app.server, chessService)
     app.server.setMaxListeners(0);
     app.getApp().set('io', io);
 
+    // PM2 replaces the old processes once this one says "ready", so connect before saying it.
+    if (!(await app.ready)) return;
     app.listen();
 
     // Only run BullMQ in the primary instance.

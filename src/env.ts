@@ -22,13 +22,9 @@ export const env = cleanEnv(process.env, {
 
   REDIS_URL: str({ default: 'redis://127.0.0.1:6379' }),
 
-  RAZORPAY_KEY: str({ default: '' }),
-  RAZORPAY_SECRET: str({ default: '' }),
 
   GOOGLE_CLIENT_SECRET: str({ default: '' }),
   GOOGLE_CLIENT_ID: str({ default: '' }),
-  OPENAI_KEY: str({ default: '' }),
-  OPENAI_MODEL_NAME: str({ default: 'gpt-3.5-turbo' }),
   GEMINI_API_KEY: str({ default: '' }),
   GEMINI_MODEL_NAME: str({ default: 'gemini-3.5-flash' }),
   MAXIMUM_CHAT_BUFFER: num({ default: 10 }),

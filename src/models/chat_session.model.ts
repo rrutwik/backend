@@ -110,5 +110,8 @@ const ChatSessionSchema: Schema = new Schema({
     }
 }, { timestamps: true });
 
+// The chat list: one user's chats that are not deleted, newest first.
+ChatSessionSchema.index({ user_id: 1, deleted_at: 1, updatedAt: -1 });
+
 export const ChatSessionModel = model<ChatSession & Document>('chat_session', ChatSessionSchema);
 ChatSessionModel.syncIndexes({ background: true });;

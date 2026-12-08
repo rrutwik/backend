@@ -7,6 +7,8 @@ import { SessionDBService } from '@/dbservice/session';
 import { User } from '@interfaces/users.interface';
 import { sign, verify } from 'jsonwebtoken';
 import { logger } from '@/utils/logger';
+import { HttpException } from '@/exceptions/HttpException';
+import { randomUUID } from 'crypto';
 
 
 @Service()
@@ -19,8 +21,10 @@ export class SessionService {
     // await this.sessionDBService.deleteAllSessionForUserId(user._id);
     const jsonBody = { _id: user._id };
 
-    const sessionToken = sign({ ...jsonBody, tokenType: 'sessionToken' }, SECRET_KEY, { expiresIn: `${this.sessionExpiryHours}h` });
-    const refreshToken = sign({ ...jsonBody, tokenType: 'refreshToken' }, SECRET_KEY, { expiresIn: `${this.refreshTokenExpiryDays}d` });
+    // jwtid: without it two tokens signed for a user within the same second are identical, the second
+    // insert fails, and the user is signed out.
+    const sessionToken = sign({ ...jsonBody, tokenType: 'sessionToken' }, SECRET_KEY, { expiresIn: `${this.sessionExpiryHours}h`, jwtid: randomUUID() });
+    const refreshToken = sign({ ...jsonBody, tokenType: 'refreshToken' }, SECRET_KEY, { expiresIn: `${this.refreshTokenExpiryDays}d`, jwtid: randomUUID() });
     const now = new Date();
     const expiresAt = new Date(now.getTime() + this.sessionExpiryHours * 60 * 60 * 1000);
     const refreshExpiresAt = new Date(now.getTime() + this.refreshTokenExpiryDays * 24 * 60 * 60 * 1000);
@@ -33,7 +37,7 @@ export class SessionService {
     const session = await this.sessionDBService.consumeRefreshToken(refreshToken);
     if (!session || _id !== session.user_id) {
       logger.error('Refresh token not found or already used');
-      throw Error('Refresh token not found');
+      throw new HttpException(401, 'Refresh token not found');
     }
     const newSession: Session = await this.createSessionForUserId({ _id: session.user_id });
     return newSession;

@@ -16,3 +16,10 @@ jest.config.js
 # docker
 Dockerfile
 docker-compose.yml
+
+# secrets and local data never go into an image
+.env
+.env.*
+logs
+mongo_data
+redis_data

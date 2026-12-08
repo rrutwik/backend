@@ -7,7 +7,7 @@ import mongoose from 'mongoose';
 import { TextEncoder } from 'util';
 import { Guest } from '@/interfaces/guest.interface';
 import { GuestModel } from '@/models/guest.model';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import { User } from '@/interfaces/users.interface';
 import { generateGuestName } from '@/utils/guestNames';
 import { UserProfileModel } from '@/models/user_profile.model';
@@ -60,11 +60,12 @@ export class ChessService {
     try {
       const display_name = await this.resolveDisplayName(null, true, generateGuestName());
       const guestSession = await GuestModel.create({
-        session_uuid: uuidv4(),
+        session_uuid: randomUUID(),
         display_name,
         metadata,
       });
-      logger.info(`Guest session created: ${guestSession.session_uuid} (${display_name})`);
+      // The session uuid is the guest's token, so it stays out of the logs.
+      logger.info(`Guest session created (${display_name})`);
       return guestSession.toJSON();
     } catch (error) {
       logger.error(`Error creating guest session:, ${error}`);

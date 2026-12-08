@@ -17,8 +17,7 @@ const REFRESH_REUSE_GRACE_MS = 30 * 1000;
 @Service()
 export class SessionDBService {
     public async createSessionForUserId(user_id: string, session_token: string, refresh_token: string, expiresAt: Date, refreshExpiresAt: Date) {
-        const data: Session = { _id: null, user_id, session_token, refresh_token, expiresAt, refreshExpiresAt };
-        const session = await SessionModel.create(data);
+        const session = await SessionModel.create({ user_id, session_token, refresh_token, expiresAt, refreshExpiresAt });
         return session;
     }
 
@@ -39,8 +38,9 @@ export class SessionDBService {
             }
             return session;
         } catch (error) {
+            // Not "no such session": that would sign the user out because the database had a hiccup.
             logger.error(`Error while finding a session by session token: ${error}`);
-            return null;
+            throw new DatabaseException(error);
         }
     }
 

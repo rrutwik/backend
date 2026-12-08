@@ -1,38 +1,21 @@
-import { NextFunction, Request, Response } from 'express';
+import { NextFunction, Response } from 'express';
 
 import { AuthService } from '@services/auth.service';
 import { Container } from 'typedi';
-import { TokenExpiredError } from 'jsonwebtoken';
+import { JsonWebTokenError, TokenExpiredError } from 'jsonwebtoken';
 import { GoogleLoginBodyWithLanguage, GoogleLoginRequest, RefreshTokenRequest, RequestWithUser } from '@interfaces/auth.interface';
 import { User } from '@interfaces/users.interface';
 import { getGoogleUserInfo, getGoogleUserInfoFromCode } from '@/external/googleapis';
 import { UserService } from '@/services/users.service';
 import { UserProfileModel } from '@/models/user_profile.model';
 import { Auth } from 'googleapis';
+import { HttpException } from '@/exceptions/HttpException';
+import { isAdmin } from '@/utils/admin';
+import { logger } from '@/utils/logger';
 
 export class AuthController {
   public authService = Container.get(AuthService);
   public userService = Container.get(UserService);
-
-  public signUp = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userData: User = req.body;
-      const signUpUserData: User = await this.authService.signupwithemail(userData.email);
-      return res.status(201).json({ data: signUpUserData, message: 'signup' });
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  public logIn = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userData: User = req.body;
-      const { user } = await this.authService.login(userData);
-      return res.status(200).json({ data: user, message: 'login' });
-    } catch (error) {
-      next(error);
-    }
-  };
 
   public refreshToken = async (req: RefreshTokenRequest, res: Response, next: NextFunction) => {
     try {
@@ -46,9 +29,14 @@ export class AuthController {
       });
     } catch (error) {
       if (error instanceof TokenExpiredError) {
-        return res.status(401).json({ data: error, message: 'Token expired' });
+        return res.status(401).json({ message: 'Token expired' });
       }
-      return res.status(401).json({ data: error, message: 'Invalid refresh token' });
+      if (error instanceof JsonWebTokenError || (error instanceof HttpException && error.status === 401)) {
+        return res.status(401).json({ message: 'Invalid refresh token' });
+      }
+      // Not a 401: the app signs the user out on one, and this may be a database hiccup.
+      logger.error(`Token refresh failed: ${error}`);
+      return res.status(503).json({ message: 'Service temporarily unavailable' });
     }
   }
 
@@ -76,6 +64,7 @@ export class AuthController {
           ...userProfile,
           email: userData.email,
           _id: userData._id,
+          is_admin: isAdmin(userData.email),
         }, message: 'user_info'
       });
     } catch (error) {
@@ -86,30 +75,33 @@ export class AuthController {
   public googleLogin = async (req: GoogleLoginRequest, res: Response, next: NextFunction) => {
     try {
       const body: GoogleLoginBodyWithLanguage = req.body;
-      let googleUser: Auth.TokenPayload;
-      const language = body.language || 'en';
-      if (body.code) {
-        googleUser = await getGoogleUserInfoFromCode(body.code, body.redirect_uri);
-      } else {
-        googleUser = await getGoogleUserInfo(body);
+      if (!body.code && !body.credential) {
+        throw new HttpException(400, 'credential is required');
       }
+      const language = body.language || 'en';
+      const googleUser: Auth.TokenPayload = body.code
+        ? await getGoogleUserInfoFromCode(body.code, body.redirect_uri)
+        : await getGoogleUserInfo(body);
       const email = googleUser.email;
-      const picture = googleUser.picture;
       // Check if user exists
       let user = await this.userService.findUserByEmail(email);
       if (!user) {
         user = await this.userService.createUserFromGoogle(googleUser);
       }
-      const avatar = await this.userService.fetchAvatarFromURL(picture);
+      const avatar = await this.userService.fetchAvatarFromURL(googleUser.picture);
       await UserProfileModel.updateOne({
         user_id: user._id,
       }, {
         $set: {
           first_name: googleUser.given_name,
           last_name: googleUser.family_name,
-          avatar: avatar,
-          language: language
+          language: language,
+          // Left as it was when the picture could not be fetched.
+          ...(avatar && { avatar }),
         }
+      }, {
+        // Creates the profile if an earlier sign-up stopped between the user and the profile.
+        upsert: true,
       })
       await this.userService.clearUserProfileCache(user._id);
       const updatedUserProfile = await this.userService.getUserProfile(user._id);
@@ -119,7 +111,7 @@ export class AuthController {
         ...loggedInUser,
         email: user.email
       }
-      return res.status(200).json({ data: { user, sessionToken, refreshToken }, message: 'login' });
+      return res.status(200).json({ data: { user: { ...user, is_admin: isAdmin(user.email) }, sessionToken, refreshToken }, message: 'login' });
     } catch (error) {
       next(error);
     }

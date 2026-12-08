@@ -12,6 +12,14 @@ export interface CacheOptions {
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const DEFAULT_MAX_ITEMS = 1000;
+// With Redis down a command fails after these, instead of holding its request until Redis returns.
+const MAX_RETRIES_PER_COMMAND = 3;
+const COMMAND_TIMEOUT_MS = 5000;
+// Counts up and starts the expiry with the first use, in one step.
+const COUNT_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+return count`;
 
 class HybridCache {
   private memoryCache: LRUCache<CacheKey, unknown>;
@@ -29,7 +37,8 @@ class HybridCache {
     this.redis = new Redis(redisUrl, {
       db: 0,
       keyPrefix: "backend_redis_cache:",
-      maxRetriesPerRequest: null,
+      maxRetriesPerRequest: MAX_RETRIES_PER_COMMAND,
+      commandTimeout: COMMAND_TIMEOUT_MS,
       enableReadyCheck: true,
     });
   }
@@ -76,6 +85,11 @@ class HybridCache {
 
   public async setShared<T = unknown>(key: CacheKey, value: T, ttlMs: number): Promise<void> {
     await this.redis.set(key, JSON.stringify(value), "PX", ttlMs);
+  }
+
+  // Adds one to a counter that disappears windowMs after its first use. Returns the new count.
+  public async increment(key: CacheKey, windowMs: number): Promise<number> {
+    return Number(await this.redis.eval(COUNT_SCRIPT, 1, key, windowMs));
   }
 
   public async del(key: CacheKey): Promise<void> {

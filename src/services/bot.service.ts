@@ -1,5 +1,5 @@
 import { Server } from 'socket.io';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import { ChessService } from '@/services/chess.service';
 import { ChessGameModel } from '@/models/chess_games.model';
 import { GuestModel } from '@/models/guest.model';
@@ -55,7 +55,7 @@ export async function ensureBots(): Promise<void> {
   if (missing > 0) {
     await GuestModel.insertMany(
       Array.from({ length: missing }, () => ({
-        session_uuid: uuidv4(),
+        session_uuid: randomUUID(),
         display_name: generateGuestName(),
         is_bot: true,
         bot_skill: Math.round((0.4 + Math.random() * 0.55) * 100) / 100,

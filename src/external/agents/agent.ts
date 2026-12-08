@@ -37,12 +37,15 @@ const DEFAULT_LANGUAGE = "English";
 const HISTORY_MESSAGES = 5;
 // Retries only cover opening the stream. The library default (6) keeps the user waiting for minutes.
 const MODEL_MAX_RETRIES = 1;
+// Ceiling on what one reply can cost. Generous: the model's thinking counts against it too.
+const MAX_OUTPUT_TOKENS = 8192;
 // How long a response for the same chat-name request is reused.
 const NAME_CACHE_TTL_SECONDS = 400;
 const redisUrl = env.REDIS_URL;
 
 const client = new Redis(redisUrl, {
-  maxRetriesPerRequest: null,
+  // Bounded, so a Redis outage fails the lookup instead of holding the reply open.
+  maxRetriesPerRequest: 3,
   enableReadyCheck: true,
   keyPrefix: "backend_redis_client_ai_agent:",
   db: 0
@@ -78,6 +81,7 @@ export class Agent {
     model: modelName,
     streaming: true,
     maxRetries: MODEL_MAX_RETRIES,
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
     cache: getCacheClient(),
     callbacks: [{
       handleLLMError(error, runId) {
