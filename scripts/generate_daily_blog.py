@@ -3,13 +3,29 @@ import os
 import json
 import sys
 import atexit
+import fcntl
 import logging
 import random
+import signal
 import requests
 import xml.etree.ElementTree as ET
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
+
+# Most runs that may be started on one day before giving up until tomorrow
+MAX_RUNS_PER_DAY = 3
+# Shortest wait between two runs on the same day
+RETRY_GAP_SECONDS = 30 * 60
+# Pause between Gemini requests, to stay under 5 requests per minute
+REQUEST_PAUSE_SECONDS = 13
+# Longest wait for the backend to answer when publishing
+PUBLISH_TIMEOUT_SECONDS = 60
+# A run still going after this is killed, so it cannot hold the lock for ever
+RUN_DEADLINE_SECONDS = 60 * 60
+
+# Open lock file; held at module level so the lock lasts until the process ends
+_run_lock = None
 
 class GateStateTracker:
     """
@@ -58,8 +74,10 @@ def run_gate():
     - Alternate-day check based on epoch day difference.
     - Random target execution time between window_start_time and window_end_time (IST), persisted to file.
     - Executes task once current time >= target time, then marks date as completed upon success.
+    - Only one run at a time (file lock), and a limited number of runs per day.
     - Meaningful state transitions logged to run.log with timestamps; recurring checks exit quietly.
     """
+    global _run_lock
     # --- Configurable Variables ---
     interval_days = 2
     window_start_time = "09:00"  # Format HH:MM (IST)
@@ -74,6 +92,16 @@ def run_gate():
     target_time_file = os.path.join(script_dir, ".today_target_time")
     gate_state_file = os.path.join(script_dir, ".last_gate_state")
     log_file = os.path.join(script_dir, "run.log")
+    attempts_file = os.path.join(script_dir, ".today_attempts")
+    lock_file = os.path.join(script_dir, ".run.lock")
+
+    # Cron fires every 5 minutes and a slow run can outlast that
+    _run_lock = open(lock_file, "a")
+    try:
+        fcntl.flock(_run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    signal.alarm(RUN_DEADLINE_SECONDS)
 
     now_ist = datetime.now(ist)
     today_ist = now_ist.date()
@@ -177,11 +205,36 @@ def run_gate():
         # Exit quietly with no action
         sys.exit(0)
 
+    # 4. Retry limit: failed runs must not repeat on every cron tick
+    runs_today = 0
+    last_start = 0.0
+    if os.path.exists(attempts_file):
+        try:
+            with open(attempts_file, "r") as f:
+                date_str, count_str, start_str = f.read().split()
+            if date_str == today_str:
+                runs_today, last_start = int(count_str), float(start_str)
+        except Exception as e:
+            sys.stderr.write(f"Failed reading {attempts_file}: {e}\n")
+
+    if runs_today >= MAX_RUNS_PER_DAY:
+        gave_up_state = f"GAVE_UP:{today_str}"
+        if last_gate_state != gave_up_state:
+            _log(f"[{now_str}] Gave up for today: {runs_today} runs failed.")
+            _save_state(gave_up_state)
+        sys.exit(0)
+
+    if now_ist.timestamp() - last_start < RETRY_GAP_SECONDS:
+        sys.exit(0)
+
+    # Counted at the start, so a crashed or killed run counts too. If this
+    # cannot be written the run stops here, rather than retrying without limit.
+    with open(attempts_file, "w") as f:
+        f.write(f"{today_str} {runs_today + 1} {now_ist.timestamp()}\n")
+
     # Current time >= target time: proceed with execution
-    exec_state = f"EXECUTING:{today_str}"
-    if last_gate_state != exec_state:
-        _log(f"[{now_str}] Executing task: Current time ({now_time_str} IST) has reached target time ({target_time_str} IST).")
-        _save_state(exec_state)
+    _log(f"[{now_str}] Executing task (run {runs_today + 1} of {MAX_RUNS_PER_DAY}): Current time ({now_time_str} IST) has reached target time ({target_time_str} IST).")
+    _save_state(f"EXECUTING:{today_str}")
 
     # Arm completion tracker to update .last_run_date only upon successful execution
     GateStateTracker(last_run_file, today_str, log_file, ist)
@@ -253,7 +306,9 @@ class GeminiBlogGenerator:
     
     def __init__(self, api_key: str):
         self.api_key = api_key
-        self.models = ["gemini-3.6-flash", "gemini-3.5-flash"]
+        # Tried in order; each has its own daily quota
+        # The last one is the model that was already working with this request
+        self.models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]
         
         self.tools_schema = {
             "functionDeclarations": [
@@ -297,141 +352,57 @@ class GeminiBlogGenerator:
             logger.warning(f"Failed to fetch recent history from API: {e}")
         return []
 
-    def _execute_prompt(self, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def _execute_prompt(self, model: str, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Sends one request to one model and returns the parts of its reply."""
         payload = {
             "contents": messages,
             "tools": [self.tools_schema],
             "generationConfig": {
-                "temperature": 0.7,
                 "responseMimeType": "application/json",
                 "responseSchema": self.response_schema
             }
         }
 
-        retryable_status_codes = {429, 500, 502, 503, 504}
+        # Server-side errors worth retrying. A 429 is not: it goes to the next model.
+        retryable_status_codes = {500, 502, 503, 504}
+        api_url = (
+            f"https://generativelanguage.googleapis.com/"
+            f"v1beta/models/{model}:generateContent"
+        )
+        headers = {"Content-Type": "application/json", "x-goog-api-key": self.api_key}
 
-        for model_index, current_model in enumerate(self.models):
-            api_url = (
-                f"https://generativelanguage.googleapis.com/"
-                f"v1beta/models/{current_model}:generateContent"
-                f"?key={self.api_key}"
-            )
+        for attempt in range(1, 4):
+            logger.info(f"Sending API request to {model} (attempt {attempt}/3)...")
 
-            for attempt in range(1, 4):
-                logger.info(
-                    f"Sending API request to {current_model} "
-                    f"(attempt {attempt}/3)..."
-                )
-
-                try:
-                    response = requests.post(
-                        api_url,
-                        headers={"Content-Type": "application/json"},
-                        json=payload,
-                        timeout=120
-                    )
-
-                except requests.RequestException as e:
-                    logger.warning(
-                        f"Request failed for {current_model}: {e}"
-                    )
-
-                    if attempt < 3:
-                        delay = 2 ** (attempt - 1)
-                        logger.info(f"Retrying in {delay}s...")
-                        time.sleep(delay)
-                        continue
-
-                    break
-
-                # Success
+            try:
+                response = requests.post(api_url, headers=headers, json=payload, timeout=120)
+            except requests.RequestException as e:
+                logger.warning(f"Request failed for {model}: {e}")
+            else:
                 if response.status_code == 200:
-                    logger.info(
-                        f"Gemini request succeeded using {current_model}"
-                    )
+                    logger.info(f"Gemini request succeeded using {model}")
 
-                    data = response.json()
-                    candidates = data.get("candidates", [])
-
+                    candidates = response.json().get("candidates", [])
                     if not candidates:
                         raise Exception("No candidates returned from API")
 
-                    parts = (
-                        candidates[0]
-                        .get("content", {})
-                        .get("parts", [])
-                    )
-
+                    parts = candidates[0].get("content", {}).get("parts", [])
                     if not parts:
-                        raise Exception(
-                            "No content parts returned from Gemini"
-                        )
+                        raise Exception("No content parts returned from Gemini")
 
-                    part = parts[0]
+                    return parts
 
-                    if "functionCall" in part:
-                        return {
-                            "type": "functionCall",
-                            "data": part["functionCall"],
-                            "raw_part": part
-                        }
+                if response.status_code not in retryable_status_codes:
+                    logger.error(f"Gemini API Error: {response.status_code} - {response.text}")
+                    raise Exception(f"Gemini API request failed with HTTP {response.status_code}")
 
-                    if "text" in part:
-                        return {
-                            "type": "text",
-                            "data": part["text"]
-                        }
+                logger.warning(f"Gemini {model} returned HTTP {response.status_code}")
 
-                    raise Exception(
-                        "Unexpected response part format from Gemini"
-                    )
+            if attempt < 3:
+                logger.info(f"Retrying {model} in {REQUEST_PAUSE_SECONDS}s...")
+                time.sleep(REQUEST_PAUSE_SECONDS)
 
-                # Retryable error
-                if response.status_code in retryable_status_codes:
-                    logger.warning(
-                        f"Gemini {current_model} returned "
-                        f"HTTP {response.status_code}"
-                    )
-
-                    if attempt < 3:
-                        delay = 2 ** (attempt - 1)
-
-                        logger.info(
-                            f"Retrying {current_model} in {delay}s..."
-                        )
-
-                        time.sleep(delay)
-                        continue
-
-                    logger.warning(
-                        f"{current_model} failed after 3 attempts."
-                    )
-
-                    break
-
-                # Non-retryable error
-                logger.error(
-                    f"Gemini API Error: "
-                    f"{response.status_code} - {response.text}"
-                )
-
-                raise Exception(
-                    f"Gemini API request failed with "
-                    f"HTTP {response.status_code}"
-                )
-
-            # Current model exhausted → fallback
-            if model_index < len(self.models) - 1:
-                next_model = self.models[model_index + 1]
-
-                logger.warning(
-                    f"Falling back from {current_model} "
-                    f"to {next_model}..."
-                )
-
-        raise Exception(
-            "All Gemini models failed after retries."
-        )
+        raise Exception(f"{model} failed after 3 attempts.")
 
     def generate_post_data(self) -> Dict[str, Any]:
         recent_history = self._get_recent_history()
@@ -451,34 +422,54 @@ CRITICAL INSTRUCTIONS:
 8. DO NOT write about any of the following recently covered topics:
 {history_str}
 """
-        
+
+        # Each model starts a fresh conversation: thought signatures from one
+        # model must not be sent to another.
+        for model in self.models:
+            try:
+                return self._run_conversation(model, prompt)
+            except Exception as e:
+                logger.warning(f"Giving up on {model}: {e}")
+
+        raise Exception("All Gemini models failed.")
+
+    def _run_conversation(self, model: str, prompt: str) -> Dict[str, Any]:
+        """Answers the model's tool calls until it returns the post as JSON."""
         messages = [{"role": "user", "parts": [{"text": prompt}]}]
-        
+
         for i in range(5):
             if i > 0:
-                time.sleep(5)
-                
+                time.sleep(REQUEST_PAUSE_SECONDS)
+
             logger.info(f"API interaction loop {i+1}...")
-            res = self._execute_prompt(messages)
-            
-            if res["type"] == "text":
-                return json.loads(res["data"])
-                
-            elif res["type"] == "functionCall":
-                func_name = res["data"].get("name")
+            parts = self._execute_prompt(model, messages)
+            calls = [part["functionCall"] for part in parts if "functionCall" in part]
+
+            if not calls:
+                text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+                return json.loads(text)
+
+            responses = []
+            for call in calls:
+                func_name = call.get("name")
                 logger.info(f"Model requested function call: {func_name}")
-                
-                func_res = None
+
                 if func_name == "get_techcrunch_news":
                     func_res = NewsFetcher.get_techcrunch_news()
                 elif func_name == "get_hacker_news":
                     func_res = NewsFetcher.get_hacker_news()
                 else:
                     func_res = {"error": f"Unknown function {func_name}"}
-                    
-                messages.append({"role": "model", "parts": [res["raw_part"]]})
-                messages.append({"role": "user", "parts": [{"functionResponse": {"name": func_name, "response": func_res}}]})
-                
+
+                response = {"name": func_name, "response": func_res}
+                if "id" in call:
+                    response["id"] = call["id"]
+                responses.append({"functionResponse": response})
+
+            # The model's parts go back unchanged, thought signatures included
+            messages.append({"role": "model", "parts": parts})
+            messages.append({"role": "user", "parts": responses})
+
         raise Exception("Exceeded maximum tool call iterations without final response")
 
     @staticmethod
@@ -489,7 +480,10 @@ CRITICAL INSTRUCTIONS:
 
     def write_to_db(self, post_data: Dict[str, Any]) -> None:
         title = post_data.get('title', 'Untitled')
-        slug = post_data.get('slug', 'untitled')
+        # The API updates any post with the same slug, so the date keeps a repeated
+        # slug from overwriting an older article
+        today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+        slug = f"{post_data.get('slug', 'untitled')}-{today_ist}"
         tags = post_data.get('tags', [])
         content = post_data.get('content', '')
         
@@ -507,7 +501,7 @@ CRITICAL INSTRUCTIONS:
         logger.info(f"Sending new blog post to API at {API_URL}...")
         
         headers = {"x-api-key": API_SECRET, "Content-Type": "application/json"}
-        response = requests.post(API_URL, json=document, headers=headers)
+        response = requests.post(API_URL, json=document, headers=headers, timeout=PUBLISH_TIMEOUT_SECONDS)
         
         if response.status_code in [200, 201]:
             logger.info("Successfully inserted blog post via API.")
