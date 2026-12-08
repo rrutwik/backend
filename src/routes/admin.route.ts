@@ -24,11 +24,7 @@ export class AdminRoute implements Routes {
   }
 
   private initializeRoutes() {
-    this.router.post(
-        `${this.path}chatbot`,
-        ValidationMiddleware(CreateChatBotDto),
-        this.chatBotController.createChatBot
-      );
+    this.router.post(`${this.path}chatbot`, AuthMiddleware, AdminMiddleware, ValidationMiddleware(CreateChatBotDto), this.chatBotController.createChatBot);
     this.router.get(`${this.path}chatbot`, AuthMiddleware, AdminMiddleware, this.chatBotController.getAllChatBotsAdmin);
     this.router.get(`${this.path}chatbot/:id`, AuthMiddleware, AdminMiddleware, this.chatBotController.getChatBotById);
     this.router.put(`${this.path}chatbot/:id`, AuthMiddleware, AdminMiddleware, ValidationMiddleware(UpdateChatBotDto), this.chatBotController.updateChatBot);

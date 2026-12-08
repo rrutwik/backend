@@ -67,6 +67,17 @@ class HybridCache {
     }
   }
 
+  // The "shared" pair skips the in-memory layer. Use it for anything that must change or disappear on
+  // every PM2 instance at once (sessions, credits): del() only clears this process's memory.
+  public async getShared<T = unknown>(key: CacheKey): Promise<T | undefined> {
+    const value = await this.redis.get(key);
+    return value ? (JSON.parse(value) as T) : undefined;
+  }
+
+  public async setShared<T = unknown>(key: CacheKey, value: T, ttlMs: number): Promise<void> {
+    await this.redis.set(key, JSON.stringify(value), "PX", ttlMs);
+  }
+
   public async del(key: CacheKey): Promise<void> {
     this.memoryCache.delete(key);
     await this.redis.del(key);

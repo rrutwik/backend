@@ -42,11 +42,11 @@ export const AuthMiddleware = async (req: RequestWithUser, res: Response, next: 
           req.user = findUser;
           return next();
         } else {
-          logger.error('User not found for session token: ' + token + ' and user id: ' + _id);
+          logger.error('User not found for user id: ' + _id);
           return next(new HttpException(401, 'Wrong authentication token'));
         }
       } else {
-        logger.error('Session not found for session token: ' + token);
+        logger.error('Session not found for the presented token');
         return next(new HttpException(401, 'Wrong authentication token'));
       }
     } else {

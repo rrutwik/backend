@@ -8,6 +8,8 @@ export const ErrorMiddleware = (error: HttpException, req: Request, res: Respons
     const message: string = error.message || 'Internal Server Error';
     logger.error(`${error} ${JSON.stringify(error)}`);
     logger.error(`[${req.method}] ${req.path} >> StatusCode:: ${status}, Message:: ${message}`);
+    // A stream that has already started cannot be given a status; Express closes it.
+    if (res.headersSent) return next(error);
     res.status(status).json({ message });
   } catch (error) {
     next(error);

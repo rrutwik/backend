@@ -7,6 +7,27 @@ export enum MessageRole {
     SYSTEM = 3
 }
 
+export enum MessageType {
+    TEXT = 'text',
+    // A reply that failed: the app shows a Retry button and the text stays out of the model's history.
+    ERROR = 'error'
+}
+
+export enum GenerationStatus {
+    RUNNING = 'running',
+    COMPLETED = 'completed',
+    FAILED = 'failed'
+}
+
+// The latest reply of a chat. `id` also names the pending credit charge in user_profile, and
+// `heartbeat_at` tells a live reply apart from one whose server process died.
+const GenerationSchema = new Schema({
+    id: { type: String, required: true },
+    status: { type: String, enum: Object.values(GenerationStatus), required: true },
+    reply_id: { type: Schema.Types.ObjectId, required: true },
+    heartbeat_at: { type: Date, required: true }
+}, { _id: false });
+
 const MessageSchema = new Schema({
     _id: {
         type: Schema.Types.ObjectId,
@@ -15,7 +36,7 @@ const MessageSchema = new Schema({
     },
     type: {
         type: String,
-        default: 'text',
+        default: MessageType.TEXT,
         required: true
     },
     text: {
@@ -71,6 +92,9 @@ const ChatSessionSchema: Schema = new Schema({
         type: Boolean,
         required: true,
         default: false
+    },
+    generation: {
+        type: GenerationSchema
     },
     // Soft delete: set when the user deletes the chat. Every user-facing query filters on `deleted_at: null`
     // (which also matches older documents that have no such field).

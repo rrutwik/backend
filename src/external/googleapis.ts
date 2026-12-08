@@ -1,4 +1,5 @@
 import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } from '@/config';
+import { HttpException } from '@/exceptions/HttpException';
 import { GoogleLoginBody } from '@/interfaces/auth.interface';
 import { logger } from '@/utils/logger';
 import { google, Auth } from 'googleapis';
@@ -24,39 +25,42 @@ export interface GoogleUserInfo {
   locale: string;
 }
 
+if (!GOOGLE_CLIENT_ID) {
+  logger.error('GOOGLE_CLIENT_ID is not set: every Google login will be rejected.');
+}
+
+// `audience` rejects ID tokens that Google issued to some other app. Without it, anyone who runs a
+// site with Google sign-in could replay a visitor's token here and be logged in as that visitor.
+async function verifyGoogleIdToken(client: Auth.OAuth2Client, idToken: string): Promise<Auth.TokenPayload> {
+  const ticket = await client.verifyIdToken({ idToken, audience: GOOGLE_CLIENT_ID });
+  const payload = ticket.getPayload();
+  if (!payload?.email || !payload.email_verified) {
+    throw new HttpException(401, 'Google account email is not verified');
+  }
+  return payload;
+}
 
 export async function getGoogleUserInfo(body: GoogleLoginBody): Promise<Auth.TokenPayload> {
-    try {
-      const ticket = await oauth2Client.verifyIdToken({
-        idToken: body.credential,
-      })
-      const userInfoResponse = ticket.getPayload();
-      return userInfoResponse;
-    } catch (error) {
-        console.error('Failed to fetch user info:', error);
-        throw error;
-    }
+  try {
+    return await verifyGoogleIdToken(oauth2Client, body.credential);
+  } catch (error) {
+    logger.error(`Failed to verify Google credential: ${error.message}`);
+    throw error;
+  }
 }
 
 export async function getGoogleUserInfoFromCode(code: string, redirectUri: string): Promise<Auth.TokenPayload> {
-    try {
-      console.log(`Google code: ${code} | redirectUri: ${redirectUri}`);
-      const oauth2Client = new google.auth.OAuth2(
-        GOOGLE_CLIENT_ID,
-        GOOGLE_CLIENT_SECRET,
-        redirectUri
-      );
-      const response = await oauth2Client.getToken(code);
-      logger.info(`Google response: ${JSON.stringify(response)}`);
-      const ticket = await oauth2Client.verifyIdToken({
-        idToken: response.tokens.id_token,
-      })
-      logger.info(`Google ticket: ${JSON.stringify(ticket)}`);
-      const userInfoResponse = ticket.getPayload();
-      logger.info(`Google user info: ${JSON.stringify(userInfoResponse)}`);
-      return userInfoResponse;
-    } catch (error) {
-        console.error('Failed to fetch user info:', error);
-        throw error;
-    }
+  try {
+    const client = new google.auth.OAuth2(
+      GOOGLE_CLIENT_ID,
+      GOOGLE_CLIENT_SECRET,
+      redirectUri
+    );
+    const response = await client.getToken(code);
+    return await verifyGoogleIdToken(client, response.tokens.id_token);
+  } catch (error) {
+    // Only the message: the full error object can carry the code and client secret of the token request.
+    logger.error(`Failed to exchange Google code: ${error.message}`);
+    throw error;
+  }
 }

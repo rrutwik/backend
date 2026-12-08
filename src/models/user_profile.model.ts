@@ -25,6 +25,13 @@ const UserProfileSchema: Schema = new Schema({
     required: true,
     default: 10
   },
+  // Ids of replies that were charged and not yet finished. A refund removes the id in the same
+  // update that returns the credit, so each charge can be refunded only once.
+  pending_charges: {
+    type: [String],
+    default: [],
+    select: false
+  },
   avatar: {
     type: Buffer,
     default: null,

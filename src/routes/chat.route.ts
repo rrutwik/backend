@@ -14,6 +14,7 @@ export class ChatRoute implements Routes {
 
   private initializeRoutes() {
     this.router.post(`${this.path}/message`, AuthMiddleware, this.chatController.handleMessageOfUser);
+    this.router.post(`${this.path}/message/stream`, AuthMiddleware, this.chatController.streamMessageOfUser);
     this.router.get(`${this.path}/messages/:sessionId`, AuthMiddleware, this.chatController.getMessagesOfSession);
     this.router.get(`${this.path}`, AuthMiddleware, this.chatController.getChats);
     this.router.get(`${this.path}/:id`, AuthMiddleware, this.chatController.getChat);

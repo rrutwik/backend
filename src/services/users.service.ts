@@ -62,12 +62,13 @@ export class UserService {
 
   public async getUserProfile(userId: string): Promise<UserProfile> {
     const cacheKey = this.getUserProfileKey(userId.toString());
-    const cachedProfile = await cache.get<UserProfile>(cacheKey);
+    // Shared (Redis only): credits change often and every PM2 instance must see the new balance.
+    const cachedProfile = await cache.getShared<UserProfile>(cacheKey);
     if (cachedProfile) return cachedProfile;
 
     const userProfile = await UserProfileModel.findOne({ user_id: userId });
     if (userProfile) {
-      await cache.set(cacheKey, userProfile.toJSON(), 30 * 60 * 1000); // 30 minutes cache
+      await cache.setShared(cacheKey, userProfile.toJSON(), 30 * 60 * 1000); // 30 minutes cache
     }
     return userProfile.toJSON();
   }

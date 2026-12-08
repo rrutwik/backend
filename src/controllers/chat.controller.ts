@@ -5,64 +5,72 @@ import { Container } from 'typedi';
 import { HandleMessageRequest, RequestWithUser } from '@interfaces/auth.interface';
 import { User } from '@interfaces/users.interface';
 import { UserService } from '@/services/users.service';
-import { ChatSessionService } from '@/services/chatsession.service';
+import { ChatSessionService, StartedReply } from '@/services/chatsession.service';
 import { logger } from '@/utils/logger';
 import { ChatSessionModel } from '@/models/chat_session.model';
-import { UserProfileModel } from '@/models/user_profile.model';
-import { Agent } from '@/external/agents/agent';
-import { ChatSession } from '@/interfaces/chatsession.interface';
-import { ChatBotModel } from '@/models/chat_bot.model';
+import { INSUFFICIENT_CREDITS_CODE, InsufficientCreditsException } from '@/exceptions/InsufficientCreditsException';
+import { ChatStreamEvent, openEventStream } from '@/utils/sse';
 
 export class ChatController {
   public authService = Container.get(AuthService);
   public userService = Container.get(UserService);
   public chatSessionService = Container.get(ChatSessionService);
 
-  private agent = new Agent();
-
-  private async updateChatSessionName(chatBotId: string, message: string): Promise<string> {
-    const chatBot = await ChatBotModel.findById(chatBotId);
-    const name = await this.agent.suggestChatSessionNameFromFirstMessage(message, chatBot);
-    return name;
+  private startReply(req: HandleMessageRequest) {
+    return this.chatSessionService.startReply({
+      userId: req.user._id.toString(),
+      chatUUID: req.body.chat_id,
+      chatbotId: req.body.chatbot_id,
+      message: req.body.message,
+    });
   }
 
+  // Only for failures of startReply, which happen before anything is streamed.
+  private refuseMessage(error: any, res: Response, next: NextFunction) {
+    if (error instanceof InsufficientCreditsException) {
+      return res.status(error.status).json({ status: INSUFFICIENT_CREDITS_CODE, message: error.message });
+    }
+    logger.error(`error: ${error} errorstack: ${error.stack}`);
+    return next(error);
+  }
+
+  // Answers once the message is saved; the app then polls the chat for the reply.
+  // Kept for app versions cached in browsers that do not stream.
   public handleMessageOfUser = async (req: HandleMessageRequest, res: Response, next: NextFunction) => {
     try {
-      const user: User = req.user;
-      const chatSessionUUID = req.body.chat_id;
-      const chatBotId = req.body.chatbot_id;
-      const message = req.body.message;
-      let chatSession = null;
-      if (chatSessionUUID) {
-        chatSession = await this.chatSessionService.getSessionByUUID(chatSessionUUID, user._id);
-      } else {
-        const name = await this.updateChatSessionName(chatBotId, message);
-        chatSession = await this.chatSessionService.createChatSession(user, name, chatBotId);
-      }
-      if (!chatSession) {
-        logger.error(`error: chat session not found`);
-        return res.status(404).json({ message: 'session not found' });
-      }
-      const userProfile = await UserProfileModel.findOne({
-        user_id: user._id
-      });
-      if (userProfile.credits == 0) {
-        return res.status(400).json({
-          status: "1000",
-          message: "Recharge First"
-        });
-      }
-      await UserProfileModel.updateOne(
-        { user_id: user._id },
-        { $inc: { credits: -1 } }  // Decreases the credits by 1
-      );
-      this.userService.clearUserProfileCache(user._id);
-      const updatedChatSession = await this.chatSessionService.addMessageToSession(chatSession, message, user._id);
-      return res.status(200).json({ message: `message added to session ${updatedChatSession._id}`, data: updatedChatSession });
+      const reply = await this.startReply(req);
+      res.status(200).json({ message: `message added to session ${reply.chat._id}`, data: reply.chat });
+      void reply.run();
     } catch (error) {
-      logger.error(`error: ${error} errorstack: ${error.stack} error message: ${error.message}`);
-      next(error);
+      this.refuseMessage(error, res, next);
     }
+  };
+
+  // Same as above, but the reply is sent back as it is written (Server-Sent Events).
+  // The reply is generated and saved even if the reader disconnects.
+  public streamMessageOfUser = async (req: HandleMessageRequest, res: Response, next: NextFunction) => {
+    let reply: StartedReply;
+    try {
+      reply = await this.startReply(req);
+    } catch (error) {
+      return this.refuseMessage(error, res, next);
+    }
+
+    const stream = openEventStream(res);
+    const { _id, uuid, name, chatbot_id } = reply.chat;
+    stream.send(ChatStreamEvent.SESSION, {
+      chat: { _id, uuid, name, chatbot_id },
+      user_message: reply.userMessage,
+      reply_id: reply.replyId,
+      credits: reply.credits,
+    });
+    await reply.run({
+      onDelta: (text) => stream.send(ChatStreamEvent.DELTA, { text }),
+      onDone: (message) => stream.send(ChatStreamEvent.DONE, { message }),
+      onFailed: (message, credits) => stream.send(ChatStreamEvent.ERROR, { message, credits }),
+      onTitle: (title) => stream.send(ChatStreamEvent.TITLE, { name: title }),
+    });
+    stream.close();
   };
 
   public getMessagesOfSession = async (req: RequestWithUser, res: Response, next: NextFunction) => {
@@ -90,6 +98,9 @@ export class ChatController {
       }
       const limit = Number(req.query.limit) || 10;
       const offset = Number(req.query.offset) || 0;
+
+      // The app asks for this list when it opens, which makes it the place to return stuck credits.
+      await this.chatSessionService.recoverUserReplies(user._id.toString());
 
       const [chatSessions, total] = await Promise.all([
         ChatSessionModel.find({
@@ -140,7 +151,7 @@ export class ChatController {
       }
       const chatSessionUUID = req.params.id;
       // Scoped to the signed-in user: without user_id any logged-in user could read any chat by uuid.
-      const chatSession = await ChatSessionModel.findOne({
+      const findChat = () => ChatSessionModel.findOne({
         uuid: chatSessionUUID,
         user_id: user._id,
         deleted_at: null,
@@ -148,6 +159,10 @@ export class ChatController {
         path: 'chatbot_id',
         select: 'name', // Specifies that only the 'name' field should be populated
       });
+      let chatSession = await findChat();
+      if (chatSession && await this.chatSessionService.recoverIfStale(chatSession)) {
+        chatSession = await findChat();
+      }
       if (!chatSession) {
         return res.status(404).json({ message: 'session not found' });
       }

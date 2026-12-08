@@ -25,6 +25,10 @@ const SessionSchema: Schema = new Schema({
         type: Date,
         required: true,
     },
+    // First time the refresh token was used. No default: the field must stay absent until then ($min).
+    rotated_at: {
+        type: Date,
+    },
 }, { timestamps: true });
 
 export const SessionModel = model<Session & Document>('session', SessionSchema);

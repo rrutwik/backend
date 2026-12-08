@@ -16,6 +16,6 @@ export class ChatBotRoute implements Routes {
 
   private initializeRoutes() {
     this.router.get(`${this.path}`, AuthMiddleware, this.chatBotController.getChatBots);
-    this.router.get(`${this.path}:id`, AuthMiddleware, this.chatBotController.getChatBotById);
+    this.router.get(`${this.path}:id`, AuthMiddleware, this.chatBotController.getChatBotForUser);
   }
 }

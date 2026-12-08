@@ -68,6 +68,19 @@ export class ChatBotController {
     }
   };
 
+  // The same for signed-in users, without the bot's prompt (only the admin route may see that).
+  public getChatBotForUser = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const chatBot = await ChatBotModel.findById(req.params.id, { prompt: 0 });
+      if (!chatBot) {
+        return res.status(404).json({ message: 'ChatBot not found' });
+      }
+      return res.status(200).json({ data: chatBot, message: 'ChatBot retrieved' });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   // Update a ChatBot by ID
   public updateChatBot = async (req: Request, res: Response, next: NextFunction) => {
     try {

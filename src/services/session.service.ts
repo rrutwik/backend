@@ -30,14 +30,10 @@ export class SessionService {
 
   public async refreshSessionForUser(refreshToken: string): Promise<Session> {
     const { _id } = (verify(refreshToken, SECRET_KEY)) as DataStoredInToken;
-    const session = await this.sessionDBService.getSessionByRefreshToken(refreshToken);
-    if (!session) {
-      logger.error('Refresh token not found');
-      throw Error(`Refresh token not found ${refreshToken}`);
-    }
-    if (_id !== session.user_id) {
-      logger.error('Refresh token not found');
-      throw Error(`Refresh token not found ${refreshToken}`);
+    const session = await this.sessionDBService.consumeRefreshToken(refreshToken);
+    if (!session || _id !== session.user_id) {
+      logger.error('Refresh token not found or already used');
+      throw Error('Refresh token not found');
     }
     const newSession: Session = await this.createSessionForUserId({ _id: session.user_id });
     return newSession;

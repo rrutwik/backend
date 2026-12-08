@@ -8,7 +8,6 @@ import { User } from '@interfaces/users.interface';
 import { getGoogleUserInfo, getGoogleUserInfoFromCode } from '@/external/googleapis';
 import { UserService } from '@/services/users.service';
 import { UserProfileModel } from '@/models/user_profile.model';
-import { logger } from '@/utils/logger';
 import { Auth } from 'googleapis';
 
 export class AuthController {
@@ -89,7 +88,6 @@ export class AuthController {
       const body: GoogleLoginBodyWithLanguage = req.body;
       let googleUser: Auth.TokenPayload;
       const language = body.language || 'en';
-      logger.debug(`Google login request: ${JSON.stringify(body)}`);
       if (body.code) {
         googleUser = await getGoogleUserInfoFromCode(body.code, body.redirect_uri);
       } else {

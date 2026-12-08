@@ -14,6 +14,12 @@ import { ChessService } from './services/chess.service';
 import { closeBullMQ, initBullMQ } from './jobs';
 import { logger } from './utils/logger';
 import { Server } from "socket.io";
+import { drainReplies } from './utils/replyRegistry';
+
+// On shutdown, chat replies still being written get this long before they are aborted and refunded.
+// Keep: reply timeout (60s) < this < force exit < PM2 kill_timeout (120s).
+const REPLY_DRAIN_TIMEOUT_MS = 70_000;
+const FORCE_EXIT_MS = 90_000;
 
 // --- GLOBAL ERROR HANDLERS ---
 process.on('uncaughtException', (err) => {
@@ -53,11 +59,14 @@ async function closeServer() {
   logger.info('Shutdown signal received');
 
   const forceExit = setTimeout(() => {
-    logger.error('Force shutdown after 20s');
+    logger.error(`Force shutdown after ${FORCE_EXIT_MS / 1000}s`);
     process.exit(1);
-  }, 20000);
+  }, FORCE_EXIT_MS);
 
   try {
+    // Started before anything closes, awaited at the end: sockets and queues shut down meanwhile.
+    const repliesDrained = drainReplies(REPLY_DRAIN_TIMEOUT_MS);
+
     // 3. Close BullMQ (workers, queues, redis)
     logger.info('Closing BullMQ');
     await closeBullMQ();
@@ -78,6 +87,9 @@ async function closeServer() {
       });
     });
     logger.info('HTTP server closed');
+
+    await repliesDrained;
+    logger.info('Chat replies finished');
 
     clearTimeout(forceExit);
     logger.info('Shutdown complete');

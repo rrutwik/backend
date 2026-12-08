@@ -174,8 +174,10 @@ export class UserController {
           const successPayments = razorpayOrderPayments.items.filter((item: any) => item.status === 'captured');
 
           if (successPayments.length > 0) {
+            // Several status checks can run at once; only the one that moves the payment out of PENDING credits it.
             const updatedPayment = await PaymentModel.findOneAndUpdate({
               _id: payment._id,
+              status: PaymentStatus.PENDING,
             }, {
               status: PaymentStatus.SUCCESS,
               props: {
@@ -184,6 +186,7 @@ export class UserController {
                 success_payments: successPayments
               },
             });
+            if (!updatedPayment) return;
             const totalAmount = updatedPayment.amount;
             // on success payment start
             const tokensToAdd = totalAmount * totalTokensToAddPerRupee;
@@ -192,26 +195,14 @@ export class UserController {
               { $inc: { credits: tokensToAdd } },
               { new: true },
             );
+            await this.userService.clearUserProfileCache(user._id);
             return;
           }
 
         }
 
-        const failedPayments = razorpayOrderPayments.items.filter((item: any) => item.status === 'failed');
-        if (failedPayments.length > 0) {
-
-          await PaymentModel.findOneAndUpdate({
-            _id: payment._id,
-          }, {
-            status: PaymentStatus.FAILED,
-            props: {
-              ...payment.props,
-              razorpay_payment_status_object: razorPayStatus,
-              failed_payments: failedPayments
-            },
-          });
-
-        }
+        // A failed attempt does not end the order: the user can retry on it and pay. So it stays PENDING
+        // until it is paid or has expired below.
 
         // exponential backoff
         const newWaitTime = waitTime === 0 ? 1000 : waitTime * 2;
@@ -220,11 +211,13 @@ export class UserController {
         if (diff > 24) {
           await PaymentModel.findOneAndUpdate({
             _id: payment._id,
+            status: PaymentStatus.PENDING,
           }, {
             status: PaymentStatus.FAILED,
             props: {
               ...payment.props,
-              razorpay_payment_status_object: razorPayStatus
+              razorpay_payment_status_object: razorPayStatus,
+              failed_payments: razorpayOrderPayments.items.filter((item: any) => item.status === 'failed')
             },
           });
           return;
