@@ -1,9 +1,8 @@
-import Container, { Service } from 'typedi';
+import { Service } from 'typedi';
 import { ChessGame, GameState, MoveHistory, PlayingCard } from '@/interfaces/chessgame.interface';
 import { ChessGameModel } from '@/models/chess_games.model';
 import { HttpException } from '@/exceptions/HttpException';
 import { logger } from '@/utils/logger';
-import mongoose from 'mongoose';
 import { TextEncoder } from 'util';
 import { Guest } from '@/interfaces/guest.interface';
 import { GuestModel } from '@/models/guest.model';
@@ -209,7 +208,8 @@ export class ChessService {
       const playerId = user?._id?.toString() || guest?._id?.toString();
       const isPlayerWhite = game.player_white?.toString() === playerId;
       const isPlayerBlack = game.player_black?.toString() === playerId;
-      if (!game.is_vs_bot && !isPlayerWhite && !isPlayerBlack) {
+      // Applies to vs-bot games too: only their one human player may draw (for either side).
+      if (!isPlayerWhite && !isPlayerBlack) {
         throw new HttpException(403, 'You are not a player in this game');
       }
 

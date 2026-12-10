@@ -14,8 +14,9 @@ import { env } from "./env";
 import { toClientGame } from "./utils/chessGame";
 import { enqueuePlayer, dequeueByPlayerId, dequeueIfSocket, botDelayMs } from "./utils/matchmaking";
 import { queueClient } from "./jobs/connection";
-import { broadcastMatchmakingCount, getDisplayedQueueCount, triggerMatchmaking, MATCHMAKING_LOBBY_ROOM } from "./services/matchmaking.service";
+import { broadcastMatchmakingCount, confirmMatchJoined, getDisplayedQueueCount, resendPendingMatch, triggerMatchmaking, MATCHMAKING_LOBBY_ROOM } from "./services/matchmaking.service";
 import { botsEnabled } from "./services/bot.service";
+import { HttpException } from "./exceptions/HttpException";
 
 declare module "socket.io" {
   interface SocketData {
@@ -24,11 +25,31 @@ declare module "socket.io" {
   }
 }
 
+/**
+ * The handshake `auth` object is arbitrary client JSON. The HTTP middlewares expect headers, so
+ * lowercase the names (clients send `Authorization`) and keep only string values.
+ */
+const handshakeHeaders = (auth: Record<string, unknown> = {}): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(auth)) {
+    if (typeof value === "string") headers[name.toLowerCase()] = value;
+  }
+  return headers;
+};
+
+// A game id from a client must be a plain string: an object would reach Mongo as a query operator.
+const requireGameId = (gameId: unknown): string => {
+  if (typeof gameId !== "string" || !gameId) {
+    throw new HttpException(400, "A game id is required");
+  }
+  return gameId;
+};
+
 export const socketAuthAdapter = async (socket: Socket, next: (err?: Error) => void) => {
 
   const req = {
-    headers: socket.handshake.auth || {},
-  } as RequestWithUser & RequestWithGuest;
+    headers: handshakeHeaders(socket.handshake.auth),
+  } as unknown as RequestWithUser & RequestWithGuest;
   const res = {} as Response;
 
   try {
@@ -115,7 +136,7 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
     // ── Join a game ────────────────────────────────────────────────────────
     socket.on("join_game", async (_game: { gameId: string }) => {
       try {
-        const gameId = _game.gameId;
+        const gameId = requireGameId(_game?.gameId);
         const game = await chessService.getGameById(gameId);
         const userId = user?._id?.toString();
         const guestId = guest?._id?.toString();
@@ -127,18 +148,21 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
           (!!guestId && (whiteId === guestId || blackId === guestId));
 
         if (!isPlayer && game.game_state.status !== "waiting_for_opponent") {
-          socket.emit("error", { message: "You are not part of this game" });
-          return socket.disconnect();
+          socket.emit("error", { message: "You are not part of this game", gameId });
+          return;
         }
 
         socket.join(`game:${gameId}`);
         // Send the authoritative snapshot on join/reconnect so any broadcast missed while offline is caught up.
         socket.emit("joined_game", { gameId, data: toClientGame(game) });
         logger.debug(`Socket ${socket.id} joined game:${gameId}`);
+        if (playerId) await confirmMatchJoined(playerId, gameId);
       } catch (err) {
         logger.error("join_game error:", err);
-        socket.emit("error", { message: "Failed to join game" });
-        socket.disconnect();
+        // Stay connected: a server-side disconnect is never retried by the client. `retryable`
+        // tells it to ask again after an outage, but not for a bad or unknown game id.
+        const retryable = !(err instanceof HttpException && err.status < 500);
+        socket.emit("error", { message: "Failed to join game", gameId: _game?.gameId, retryable });
       }
     });
 
@@ -150,7 +174,9 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
         ack?: (res: { ok: boolean; message?: string }) => void,
       ) => {
         try {
-          const { gameId, version, game_state } = payload;
+          const { version, game_state } = payload;
+          const gameId = requireGameId(payload.gameId);
+          if (typeof version !== "number") throw new HttpException(400, "A game version is required");
           const updatedGame = await chessService.updateGameState(gameId, version, game_state, user, guest);
           io.to(`game:${gameId}`).emit("game_updated", {
             gameId,
@@ -174,7 +200,7 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
         ack?: (res: { ok: boolean; message?: string }) => void,
       ) => {
         try {
-          const { gameId } = payload;
+          const gameId = requireGameId(payload?.gameId);
           const updatedGame = await chessService.drawCards(gameId, user, guest);
           io.to(`game:${gameId}`).emit("game_updated", {
             gameId,
@@ -209,6 +235,10 @@ export const initSocket = async (server: HttpServer, chessService: ChessService)
         const isGuest = !user && !!guest;
 
         socket.join(MATCHMAKING_LOBBY_ROOM);
+
+        // A dropped connection can swallow `matchmaking_found`; the client then asks to queue again.
+        if (await resendPendingMatch(socket, chessService, playerId)) return;
+
         await enqueuePlayer(queueClient, {
           playerId,
           socketId: socket.id,

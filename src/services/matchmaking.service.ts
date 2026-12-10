@@ -1,11 +1,13 @@
 import { randomUUID } from 'crypto';
-import { Server } from 'socket.io';
+import { Server, Socket } from 'socket.io';
+import { TURN_TIMEOUT_MS } from '@/utils/chessGame';
 import { ChessService } from '@/services/chess.service';
 import { queueClient } from '@/jobs/connection';
 import { logger } from '@/utils/logger';
 import {
   botDelayMs,
   botLobbyCount,
+  dequeueByPlayerId,
   enqueuePlayer,
   getQueueCount,
   peekQueue,
@@ -58,6 +60,63 @@ export const broadcastMatchmakingCount = (io: Server): void => {
   countTimer.unref();
 };
 
+// ─── Match delivery ───────────────────────────────────────────────────────────
+// A match is remembered until the player joins the game, so it can be sent again if their
+// connection dropped just as it was announced.
+
+const PENDING_MATCH_KEY_PREFIX = 'matchmaking:pending:';
+// After one idle turn the game is auto-abandoned, so there is nothing left to deliver.
+const PENDING_MATCH_TTL_MS = TURN_TIMEOUT_MS;
+
+interface PendingMatch {
+  gameId: string;
+  color: 'white' | 'black';
+}
+
+/** Never throws: the game already exists, so a Redis error must not re-queue the players. */
+const announceMatch = async (io: Server, playerId: string, match: PendingMatch): Promise<void> => {
+  try {
+    await queueClient.set(PENDING_MATCH_KEY_PREFIX + playerId, JSON.stringify(match), 'PX', PENDING_MATCH_TTL_MS);
+    // They may have re-queued from a new connection while the game was being created.
+    await dequeueByPlayerId(queueClient, playerId);
+  } catch (err) {
+    logger.error('Failed to remember pending match:', err);
+  }
+  io.to(`player:${playerId}`).emit('matchmaking_found', match);
+};
+
+/** Sends an undelivered match to this socket. Returns false if the player should be queued. */
+export const resendPendingMatch = async (socket: Socket, chessService: ChessService, playerId: string): Promise<boolean> => {
+  const key = PENDING_MATCH_KEY_PREFIX + playerId;
+  try {
+    const json = await queueClient.get(key);
+    if (!json) return false;
+
+    const match = JSON.parse(json) as PendingMatch;
+    const { status } = await chessService.getGameParticipants(match.gameId);
+    if (status !== 'active') return false;
+
+    socket.emit('matchmaking_found', match);
+    return true;
+  } catch (err) {
+    // A missing game or unreadable entry must not stop the player from queueing again.
+    logger.error('Failed to resend pending match:', err);
+    await queueClient.del(key).catch((delErr) => logger.error('Failed to drop pending match:', delErr));
+    return false;
+  }
+};
+
+/** Called when a player joins a game: that match has reached them. Never throws. */
+export const confirmMatchJoined = async (playerId: string, gameId: string): Promise<void> => {
+  try {
+    const key = PENDING_MATCH_KEY_PREFIX + playerId;
+    const json = await queueClient.get(key);
+    if (json && (JSON.parse(json) as PendingMatch).gameId === gameId) await queueClient.del(key);
+  } catch (err) {
+    logger.error('Failed to clear pending match:', err);
+  }
+};
+
 // ─── Matching ─────────────────────────────────────────────────────────────────
 
 const LUA_RELEASE_LOCK = `
@@ -93,7 +152,7 @@ const matchWaitersWithBots = async (io: Server, chessService: ChessService): Pro
         { hasBot: true },
       );
       const color = game.player_white?.toString() === entry.playerId ? 'white' : 'black';
-      io.to(`player:${entry.playerId}`).emit('matchmaking_found', { gameId: game.game_id, color });
+      await announceMatch(io, entry.playerId, { gameId: game.game_id, color });
       broadcastMatchmakingCount(io);
       logger.info(`Bot match! Game ${game.game_id}: ${entry.playerId}(${color}) vs bot ${botId}`);
     } catch (err) {
@@ -139,8 +198,8 @@ export const runMatchmaking = async (io: Server, chessService: ChessService): Pr
 
         const player1Color = game.player_white?.toString() === entry1.playerId ? 'white' : 'black';
         const player2Color = player1Color === 'white' ? 'black' : 'white';
-        io.to(`player:${entry1.playerId}`).emit('matchmaking_found', { gameId: game.game_id, color: player1Color });
-        io.to(`player:${entry2.playerId}`).emit('matchmaking_found', { gameId: game.game_id, color: player2Color });
+        await announceMatch(io, entry1.playerId, { gameId: game.game_id, color: player1Color });
+        await announceMatch(io, entry2.playerId, { gameId: game.game_id, color: player2Color });
 
         broadcastMatchmakingCount(io);
         logger.info(`Match! Game ${game.game_id}: ${entry1.playerId}(${player1Color}) vs ${entry2.playerId}(${player2Color})`);
