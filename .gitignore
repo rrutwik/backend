@@ -1,6 +1,7 @@
 # Logs
 logs
 *.log
+*.log.[0-9]*
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -129,3 +130,10 @@ mongo_data/
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+
+# Daily blog cron state files (scripts/generate_daily_blog.py)
+scripts/.last_gate_state
+scripts/.last_run_date
+scripts/.run.lock
+scripts/.today_attempts
+scripts/.today_target_time
