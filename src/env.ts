@@ -6,6 +6,8 @@ config({ path: `.env.${process.env.NODE_ENV || 'development'}.local` });
 export const env = cleanEnv(process.env, {
   NODE_ENV: str({ default: 'development' }),
   PORT: port({ default: 3000 }),
+  // Address to listen on. Unset means every interface (local dev); production sets 127.0.0.1 so only nginx reaches it.
+  HOST: str({ default: undefined }),
   CREDENTIALS: bool({ default: true }),
   SECRET_KEY: str({ default: 'secretKey' }),
   ADMIN_API_KEY: str(),

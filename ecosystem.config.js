@@ -23,6 +23,8 @@ module.exports = {
       log_date_format: "YYYY-MM-DD HH:mm:ss Z",
       env: {
         PORT: 3000,
+        // Loopback only: nginx on the same server proxies to it.
+        HOST: '127.0.0.1',
         NODE_ENV: 'production',
       },
     },

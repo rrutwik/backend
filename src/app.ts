@@ -4,7 +4,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import { NODE_ENV, PORT, LOG_FORMAT, CREDENTIALS, ORIGINS } from '@config';
+import { NODE_ENV, PORT, HOST, LOG_FORMAT, CREDENTIALS, ORIGINS } from '@config';
 import { dbConnection } from '@database';
 import { Routes } from '@interfaces/routes.interface';
 import { ErrorMiddleware } from '@middlewares/error.middleware';
@@ -37,10 +37,10 @@ export class App {
   }
 
   public listen() {
-    this.server.listen(this.port, () => {
+    this.server.listen({ port: Number(this.port), host: HOST }, () => {
       logger.info(`=================================`);
       logger.info(`======= ENV: ${this.env} =======`);
-      logger.info(`🚀 App listening on the port ${this.port}`);
+      logger.info(`🚀 App listening on ${HOST ?? 'all interfaces'}, port ${this.port}`);
       logger.info(`=================================`);
     });
   }
