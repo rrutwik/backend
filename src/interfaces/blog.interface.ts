@@ -6,4 +6,6 @@ export interface Blog {
   tags: string[];
   content: string;
   excerpt?: string;
+  /** Left out of the list, search and sitemap; the page still opens by its URL, marked noindex. */
+  hidden?: boolean;
 }

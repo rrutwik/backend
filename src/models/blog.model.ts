@@ -10,6 +10,7 @@ const BlogSchema: Schema = new Schema(
     tags: { type: [String], required: true },
     content: { type: String, required: true },
     excerpt: { type: String, required: false },
+    hidden: { type: Boolean, required: false },
   },
   {
     timestamps: true, // Automatically adds createdAt and updatedAt fields

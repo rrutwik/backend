@@ -15,19 +15,15 @@ class BlogController {
       const limit = boundedInt(req.query.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
       const search = queryString(req.query.search) || "";
       
-      const query: any = {};
-      
+      // techkarmic.com builds its blog list, related links and sitemap from this endpoint, so
+      // leaving hidden posts out here removes them from all three. Older posts have no `hidden`.
+      const query: any = { hidden: { $ne: true } };
+
       if (search.trim()) {
         query.$text = { $search: search.trim() };
       }
 
-      let totalPosts: number;
-      if (Object.keys(query).length === 0) {
-        totalPosts = await BlogModel.estimatedDocumentCount();
-      } else {
-        totalPosts = await BlogModel.countDocuments(query);
-      }
-      
+      const totalPosts = await BlogModel.countDocuments(query);
       const totalPages = Math.ceil(totalPosts / limit);
       
       const blogs = await BlogModel.find(query)
