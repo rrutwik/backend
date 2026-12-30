@@ -38,7 +38,7 @@ const BANK_CODE_LENGTH = 4;
 /** Names the list leaves blank. The rest of those banks are printed at the end of each run. */
 const MISSING_BANK_NAMES: Record<string, string> = { TNGB: 'Tamil Nadu Grama Bank' };
 const LIST_COLUMNS = [
-  'BANK', 'IFSC', 'BRANCH', 'DISTRICT', 'STATE', 'ADDRESS', 'CONTACT', 'IMPS',
+  'BANK', 'IFSC', 'BRANCH', 'CENTRE', 'DISTRICT', 'STATE', 'ADDRESS', 'CONTACT', 'IMPS',
   'RTGS', 'CITY', 'ISO3166', 'NEFT', 'MICR', 'UPI', 'SWIFT',
 ] as const;
 
@@ -136,14 +136,18 @@ function readList(csv: string): Map<string, IfscRecord> {
     if (cells.length !== header.length || !IFSC_PATTERN.test(ifsc) || records.has(ifsc)) {
       throw new Error(`The list has a broken or repeated row: ${cells.join(',')}`);
     }
+    // The list has these two mixed up: CENTRE and DISTRICT both hold the city, CITY holds the district.
+    if (row.DISTRICT !== row.CENTRE) {
+      throw new Error(`${ifsc}: DISTRICT and CENTRE differ, so the list may have fixed its columns. Check city and district below.`);
+    }
     const bankCode = ifsc.slice(0, BANK_CODE_LENGTH);
     records.set(ifsc, {
       ifsc,
       bank_code: bankCode,
       bank: row.BANK || MISSING_BANK_NAMES[bankCode] || bankCode,
       branch: row.BRANCH || null,
-      city: row.CITY || null,
-      district: row.DISTRICT || null,
+      city: row.CENTRE || null,
+      district: row.CITY || null,
       state: row.STATE || null,
       address: row.ADDRESS || null,
       contact: row.CONTACT || null,
