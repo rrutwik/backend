@@ -19,7 +19,8 @@
     "deploy": "npm run build && pm2 start ecosystem.config.js",
     "stop": "pm2 stop backend",
     "restart": "npm run build && pm2 reload backend --update-env",
-    "blogs:hide": "cross-env NODE_ENV=production ts-node --transpile-only -r tsconfig-paths/register scripts/hideBlogs.ts"
+    "blogs:hide": "cross-env NODE_ENV=production ts-node --transpile-only -r tsconfig-paths/register scripts/hideBlogs.ts",
+    "ifsc:update": "cross-env NODE_ENV=production ts-node --transpile-only -r tsconfig-paths/register scripts/updateIfsc.ts"
   },
   "dependencies": {
     "@langchain/core": "1.5.1",
